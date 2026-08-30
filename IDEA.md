@@ -156,7 +156,7 @@ desktop_sibling:  ../desktop
 
 ### Data model & sensitivity
 
-Entities mirror the sibling apps' shared sync entity set (Android Room ~v37 /
+Entities mirror the sibling apps' shared sync entity set (Android Room v27 /
 desktop SQLite) so sync remains lossless; web-only entities are additive.
 
 - **User account**: email/username, password hash, role, app-lock settings —
@@ -239,7 +239,7 @@ gateway as an attack proxy.
 - **Credential stuffing / brute force on login**: rate limiting, lockout, and
   enumeration-safe identical auth errors (AI.md PART 11)
 - **Vault passphrase offline cracking via stolen blobs**: strong KDF is mandated
-  by the shared format (PBKDF2-HMAC-SHA256, 100,000 iterations); blob access
+  by the shared format (Argon2id, RFC 9106 v1.3, m=64MiB, t=3, p=1); blob access
   requires authentication; downloads are rate-limited
 - **Gateway abuse as SSH scanning/spam proxy**: per-user concurrent-session and
   connection-rate limits; admin-configurable destination allow/deny lists
