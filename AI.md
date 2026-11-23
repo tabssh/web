@@ -662,7 +662,8 @@ if cacheSize > 1024*1024*1024 {
 | **VERSION precedence** | `release.txt` wins when present; otherwise use the workflow/build-specific fallback (tag, beta timestamp, etc.) |
 | **LDFLAGS** | `-s -w -X 'main.Version=...' -X 'main.CommitID=...' -X 'main.BuildDate=...' -X 'main.OfficialSite=...'` |
 | **Docker builds on EVERY push** | Any branch push triggers Docker image build |
-| **Docker tags** | Any push → `devel`, `{commit}`; beta → adds `beta`; tag → `{version}`, `latest`, `YYMM`, `{commit}` |
+| **Docker tags** | Any push → `{commit}`; beta → adds `beta`; tag → `{version}`, `latest`, `YYMM`, `{commit}` |
+| **Devel image is a job in docker.yml** | `:devel` is built from `docker/Dockerfile.dev` by the `build-devel` job inside the same `docker.yml` workflow (schedule + non-tag push, gated by `if:`) — never a separate file |
 | **Workflow permissions** | Default to read-only / least privilege; grant write only to the specific release/publish job that needs it |
 | **Third-party action pinning** | External actions MUST be pinned to a full commit SHA — never float on `@main`, `@master`, or broad tags; verify runtime and maintenance status on every SHA update |
 | **Unsafe PR triggers forbidden by default** | Do NOT use `pull_request_target` for untrusted code execution, build, test, or artifact upload paths |
@@ -896,7 +897,7 @@ The `release` job already has `contents: write` to push assets — this covers t
 ```
 --help                       # Show help (-h allowed)
 --version                    # Show version (-v allowed)
---mode {production|development}
+--mode {production|development|debug}
 --config {config_dir}
 --data {data_dir}
 --log {log_dir}
@@ -1031,7 +1032,7 @@ src/
 │   └── theme/
 │       └── colors.go          # Shared color palette
 ├── mode/
-│   └── mode.go                # Application mode (production/development)
+│   └── mode.go                # Application mode (production/development/debug)
 ├── paths/
 │   └── paths.go               # Path resolution
 ├── ssl/
@@ -2273,7 +2274,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 
 | Purpose | Endpoints | Access | Format |
 |---------|-----------|--------|--------|
-| **Public server status/info** | `/server/healthz`, optional `/healthz`, `/api/{api_version}/server/healthz` | **PUBLIC** | HTML/JSON/text |
+| **Public server status/info** | `/server/healthz`, optional `/healthz`, `/api/{api_version}/server/healthz`, `/api/healthz` | **PUBLIC** | HTML/JSON/text |
 | **Prometheus metrics** | `/metrics` | **INTERNAL** | Prometheus text exposition (everything) |
 
 **Endpoints:**
@@ -2283,6 +2284,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 | `/server/healthz` | Frontend route - content negotiation (HTML for browsers, JSON for API clients, text for CLI) |
 | `/healthz` | Optional root alias for `/server/healthz` when `server.healthz.root.enabled: true` |
 | `/api/{api_version}/server/healthz` | API route - JSON by default; text via standard API text rules |
+| `/api/healthz` | Unversioned direct alias for machine-friendly versionless probing |
 | `/metrics` | Prometheus - all metrics, internal only |
 
 **Optional root health alias:**
@@ -2337,16 +2339,16 @@ server:
 
 ## How to Read This Large File
 
-**AI.md is ~2.4MB and ~62,300 lines. You CANNOT read it all at once. Follow these procedures.**
+**AI.md is ~2.4MB and ~63,300 lines. You CANNOT read it all at once. Follow these procedures.**
 
 ### File Size Reality
 
 | Constraint | Value |
 |------------|-------|
 | File size | ~2.4MB |
-| Line count | ~62,300 lines |
+| Line count | ~63,300 lines |
 | Read limit | ~500 lines per read |
-| Full reads needed | ~125 reads (impractical) |
+| Full reads needed | ~127 reads (impractical) |
 
 **Use the PART index to find relevant sections, then read each section COMPLETELY.**
 
@@ -4355,7 +4357,7 @@ If blocked on current feature:
 
 ### Security & Operations
 ```
-□ Mode detection (production/development) working
+□ Mode detection (production/development/debug) working
 □ Debug flag (--debug/DEBUG) working
 □ SSL/TLS support implemented
 □ User authentication implemented
@@ -5515,7 +5517,7 @@ curl -q -LSsf -X POST -d '{"key":"value"}' {url}
 
 | Flag | Purpose | Why Required |
 |------|---------|--------------|
-| `-q` | Quiet mode | Don't read `.curlrc` - ensures consistent behavior |
+| `-q` | Disable `.curlrc` | Skip config file - ensures consistent behavior |
 | `-L` | Follow redirects | Handle 301/302 automatically |
 | `-S` | Show errors | Display errors even in silent mode |
 | `-s` | Silent | No progress bar/meter |
@@ -6036,7 +6038,7 @@ package main
 |-------|-------|
 | **Name** | {project_name} |
 | **Organization** | {project_org} |
-| **Official Site** | https://{project_name}.{project_org}.us |
+| **Official Site** | `{official_site}` (e.g. `https://{project_name}.example.com`) |
 | **Repository** | {PLATFORM_REPO_URL} |
 | **README** | README.md |
 | **License** | MIT > LICENSE.md |
@@ -6129,7 +6131,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 | `~/Projects/` | Base projects directory (recommended) | Can be `~/Projects/`, `~/Documents/`, `/opt/`, etc. |
 | `{gitprovider}` | Git hosting provider or `local` | `github`, `gitlab`, `bitbucket`, `private`, `local` |
 | `{project_org}` | Organization/username (inferred) | `apimgr`, `casjay`, `myorg` |
-| `{project_name}` | Project name (inferred) | `jokes`, `icons`, `myproject` |
+| `{internal_name}` | Frozen on-disk project name (inferred) | `jokes`, `icons`, `myproject` |
 
 **Examples of recommended structure:**
 ```
@@ -6258,7 +6260,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   ├── Dockerfile.dev      # devel image — same as release but binary runs in debug mode; tagged :devel (project-specific)
 │   ├── docker-compose.yml  # Production compose (NO debug)
 │   ├── docker-compose.dev.yml  # Development compose
-│   ├── docker-compose.test.yml # Test compose (DEBUG: 1, MODE: dev, valkey cache included)
+│   ├── docker-compose.test.yml # Test compose (:devel image, DEBUG: true, MODE: development, valkey cache included)
 │   └── rootfs/            # Build-time container filesystem overlay (committed)
 │       ├── usr/
 │       │   └── local/
@@ -7235,9 +7237,9 @@ Before proceeding, confirm you understand:
 ```yaml
 volumes:
   # Host ./volumes/config → Container /config
-  - './volumes/config:/config:z'
+  - ./volumes/config:/config:z
   # Host ./volumes/data → Container /data
-  - './volumes/data:/data:z'
+  - ./volumes/data:/data:z
 ```
 
 ---
@@ -7878,9 +7880,14 @@ X-Maintenance-Reason: database_connection
 
 ```json
 {
+  "project": {
+    "name": "My Application",
+    "tagline": "The best app ever",
+    "description": "A brief description of what this application does"
+  },
   "status": "maintenance",
   "version": "1.0.0",
-  "mode": "maintenance",
+  "mode": "production",
   "uptime": "2d 5h 30m",
   "maintenance": {
     "reason": "database_connection",
@@ -7900,6 +7907,8 @@ X-Maintenance-Reason: database_connection
   }
 }
 ```
+
+**`mode` always reports the configured MODE (`production`/`development`/`debug`) — maintenance is a state carried by `status`, never a mode. HTTP code: `503 Service Unavailable`.**
 
 ### Recovery (Automatic)
 
@@ -8270,7 +8279,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `NO_COLOR` | Disable ANSI color output when set and non-empty (see PART 8) |
 | `TERM` | Terminal type; `TERM=dumb` disables ALL ANSI escapes and forces CLI mode (see PART 7) |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution) |
-| `MODE` | `production` (default) or `development` |
+| `MODE` | `production` (default; shortcut `prod`) · `development` (shortcuts `dev`, `devel`) · `debug` (explicit opt-in only) |
 | `DATABASE_DRIVER` | `sqlite` (+ `sqlite2`, `sqlite3`), `libsql` (+ `turso`), `postgres` (+ `pgsql`, `postgresql`), `mysql` (+ `mariadb`), `mssql`, `mongodb` (+ `mongo`) |
 | `DATABASE_URL` | Database connection string |
 | `SMTP_HOST` | SMTP server hostname (if set, skips autodetect) |
@@ -8397,6 +8406,8 @@ sudo {project_name} --service --install
 
 **Default:** service starts with elevated privileges only when needed, then drops to dedicated service user after privileged setup/port binding.
 
+**Drop timing — the privilege drop is the FINAL root-phase action.** It happens only after ALL root-requiring initialization completes: service user/group creation, directory and file creation, ownership and permission setup, privileged port binding (<1024), and spawning managed child processes (e.g. Tor) with setuid/setgid service-user credentials. Nothing after the drop may require root — anything that does is an init-ordering bug. Immediately after dropping, verify with getuid() != 0.
+
 **Permanent-root exception:** allowed only for project-defined cases such as firewall control, packet capture, TUN/TAP/VPN, mount/filesystem management, package/service management, or other ongoing kernel/device operations.
 
 | Step | Running As | Actions |
@@ -8405,15 +8416,17 @@ sudo {project_name} --service --install
 | 2 | **root** | Create system user `{internal_name}` (if needed) |
 | 3 | **root** | Create directories, set ownership |
 | 4 | **root** | Bind configured ports (any port works) |
-| 5 | **root→user** | **DROP PRIVILEGES** to `{internal_name}` user |
-| 6 | **user** | Initialize config, database, etc. |
-| 7 | **user** | Start serving requests |
+| 5 | **root** | Spawn managed children (e.g. Tor) with setuid/setgid service-user credentials |
+| 6 | **root→user** | **DROP PRIVILEGES** to `{internal_name}` user |
+| 7 | **user** | Initialize config, database, etc. |
+| 8 | **user** | Start serving requests |
 
 ```
 Service start (automatic after install):
     ├─ Start as root (service manager)
     ├─ Create user/dirs if needed
     ├─ Bind port 80/443 (root)
+    ├─ Spawn Tor with service-user creds (never as root)
     ├─ Drop to {project_name} user
     └─ Serve requests (user)
 ```
@@ -9260,12 +9273,12 @@ Before proceeding, confirm you understand:
 **Debug:**
 1. `--debug` CLI flag (highest priority)
 2. `DEBUG` environment variable (truthy values)
-3. `--mode debug` / `MODE=debug` alias
+3. `--mode debug` / `MODE=debug` (debug mode defaults debug on)
 4. Default: `false`
 
-**`debug` mode alias:** `--mode debug` / `MODE=debug` expands to mode `development` + debug `on`. An explicit `--debug` flag or `DEBUG` env var still wins — `MODE=debug DEBUG=false` runs development mode with debug off.
+**`debug` mode:** `--mode debug` / `MODE=debug` selects debug mode — explicit opt-in only, NEVER implied or auto-enabled. It defaults the debug flag to on; an explicit `--debug` flag or `DEBUG` env var still wins — `MODE=debug DEBUG=false` runs debug mode with the `/debug/*` endpoints off.
 
-## Four Operational States
+## Six Operational States
 
 | State | Mode | Debug | Use Case |
 |-------|------|-------|----------|
@@ -9273,6 +9286,8 @@ Before proceeding, confirm you understand:
 | **Production + Debug** | `production` | `true` | Live debugging (temporary) |
 | **Development** | `development` | `false` | Local development, sensible defaults |
 | **Development + Debug** | `development` | `true` | Full debugging, all features |
+| **Debug** | `debug` | `false` | Debug-mode diagnostics with `/debug/*` explicitly off (`MODE=debug DEBUG=false`) |
+| **Debug + Endpoints** | `debug` | `true` | Full diagnostics (the default when `MODE=debug` and `DEBUG` unset) |
 
 ## Production Mode (Default)
 
@@ -9283,8 +9298,8 @@ Before proceeding, confirm you understand:
 | pprof endpoints | **Disabled** |
 | Error messages | Generic (no stack traces) |
 | Panic recovery | Graceful (logs error, returns 500) |
-| Template caching | Enabled |
-| Static file caching | Enabled |
+| Template caching | Config-driven (default: enabled) |
+| Static file caching | Config-driven (default: enabled) |
 | Rate limiting | Enforced |
 | Security headers | All enabled |
 | Sensitive data | Never shown |
@@ -9301,12 +9316,24 @@ Before proceeding, confirm you understand:
 | pprof endpoints | **Disabled** (use `--debug` to enable) |
 | Error messages | Detailed (stack traces in logs) |
 | Panic recovery | Verbose (full stack in response) |
-| Template caching | Disabled (hot reload) |
-| Static file caching | Disabled (hot reload) |
+| Template caching | Config-driven (default: disabled for hot reload) |
+| Static file caching | Config-driven (default: disabled for hot reload) |
 | Rate limiting | Relaxed/disabled |
 | Security headers | Relaxed (CORS permissive) |
-| Sensitive data | Can be shown (with warning) |
+| Sensitive data | Sanitized — output/log sanitization fully enforced |
 | Request logging | Verbose (headers, body preview) |
+
+## Debug Mode (`MODE=debug`)
+
+**Explicit opt-in only — NEVER implied or auto-enabled. Selecting it defaults the debug flag to on (an explicit `--debug`/`DEBUG` still wins).**
+
+| Setting | Behavior |
+|---------|----------|
+| Logging | `debug` level, maximum verbosity |
+| Sanitization | Minimal — internals, dumps, and stack traces may be exposed |
+| Credentials | Keys, tokens, passwords, secrets ALWAYS redacted — no exceptions |
+| Security checks | Never disabled — authentication and authorization fully enforced |
+| Everything else | As Development Mode |
 
 ## Debug Flag (`--debug` / `DEBUG=true`)
 
@@ -9339,7 +9366,7 @@ Before proceeding, confirm you understand:
 | `--mode development` | development |
 | `--mode prod` | production |
 | `--mode production` | production |
-| `--mode debug` | development + debug on |
+| `--mode debug` | debug (defaults debug flag on) |
 
 ## Debug Endpoints (`--debug` / `DEBUG=true` Only)
 
@@ -9778,12 +9805,15 @@ type AppMode int
 const (
     Production AppMode = iota
     Development
+    Debug
 )
 
 func (m AppMode) String() string {
     switch m {
     case Development:
         return "development"
+    case Debug:
+        return "debug"
     default:
         return "production"
     }
@@ -9795,9 +9825,9 @@ func SetAppMode(m string) {
     case "dev", "devel", "development":
         currentMode = Development
     case "debug":
-        // Alias: development mode + debug on
+        // Debug mode: explicit opt-in only; defaults the debug flag on
         // (an explicit --debug flag or DEBUG env var still wins)
-        currentMode = Development
+        currentMode = Debug
         SetDebugEnabled(true)
     default:
         currentMode = Production
@@ -9858,8 +9888,8 @@ func FromEnv() {
     if m := os.Getenv("MODE"); m != "" {
         SetAppMode(m)
     }
-    // An explicitly set DEBUG env var always wins over the MODE=debug alias:
-    // MODE=debug DEBUG=false runs development mode with debug off
+    // An explicitly set DEBUG env var always wins over the MODE=debug default:
+    // MODE=debug DEBUG=false runs debug mode with the /debug/* endpoints off
     if d, ok := os.LookupEnv("DEBUG"); ok && d != "" {
         SetDebugEnabled(config.IsTruthy(d))
     }
@@ -9909,9 +9939,7 @@ func FromEnv() {
 
 | Data Type | Location | Source | Update Frequency |
 |-----------|----------|--------|------------------|
-| GeoIP (Country) | `{data_dir}/security/geoip/` | ip-location-db | Daily / Monthly / Twice weekly |
-| GeoIP (City) | `{data_dir}/security/geoip/` | ip-location-db | Monthly / Twice weekly |
-| GeoIP (ASN) | `{data_dir}/security/geoip/` | ip-location-db | Daily / Monthly / Twice weekly |
+| GeoIP (ASN/Country/City) | `{data_dir}/security/geoip/` | ip-location-db | Weekly (see PART 20: GEOIP) |
 | IP Blocklists | `{data_dir}/security/blocklists/` | Configurable sources | Daily |
 | Domain Blocklists | `{data_dir}/security/blocklists/` | Configurable sources | Daily |
 | CVE databases | `{data_dir}/security/cve/` | NVD/NIST feeds | Daily |
@@ -9929,7 +9957,9 @@ func FromEnv() {
 3. If download fails, log warning and continue (graceful degradation)
 4. Scheduler keeps data updated automatically
 
-### Default Data Sources
+**GeoIP database selection, config schema, and license/attribution requirements are defined once, in PART 20: GEOIP — see that section for the canonical GeoIP source list. This section does not duplicate it.**
+
+### Default Data Sources (Non-GeoIP)
 
 ```yaml
 # Data source configuration (in server.yml)
@@ -9937,74 +9967,7 @@ data:
   # Base directory for all security databases
   security_dir: "{data_dir}/security"
 
-  geoip:
-    # ip-location-db (https://github.com/sapics/ip-location-db)
-    # All files from GitHub Releases — no API key or account required.
-    # Tiers: PDDL (daily), CC BY 4.0 (monthly), GeoLite2/CC BY-SA 4.0 (twice weekly).
-    provider: "ip-location-db"
-    databases:
-      # Country — PDDL (daily, no attribution required)
-      user_country:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb"
-        file: "user-country.mmdb"
-      server_country:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/server-country.mmdb"
-        file: "server-country.mmdb"
-      iptoasn_country:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-country.mmdb"
-        file: "iptoasn-country.mmdb"
-      # Country — CC BY 4.0 (monthly; credit: DB-IP.com)
-      dbip_country:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-country.mmdb"
-        file: "dbip-country.mmdb"
-      # Country — GeoLite2/CC BY-SA 4.0 (twice weekly; free redistribution, no MaxMind account needed)
-      geolite2_country:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-country.mmdb"
-        file: "geolite2-country.mmdb"
-
-      # City — CC BY 4.0 (monthly; credit: DB-IP.com; IPv4 and IPv6 separate — no combined MMDB)
-      dbip_city_ipv4:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb"
-        file: "dbip-city-ipv4.mmdb"
-      dbip_city_ipv6:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb"
-        file: "dbip-city-ipv6.mmdb"
-      # City — GeoLite2/CC BY-SA 4.0 (twice weekly; free redistribution, no MaxMind account needed)
-      geolite2_city_ipv4:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4.mmdb"
-        file: "geolite2-city-ipv4.mmdb"
-      geolite2_city_ipv6:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv6.mmdb"
-        file: "geolite2-city-ipv6.mmdb"
-
-      # ASN — PDDL (daily, no attribution required)
-      origin_asn:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb"
-        file: "origin-asn.mmdb"
-      iptoasn_asn:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-asn.mmdb"
-        file: "iptoasn-asn.mmdb"
-      # ASN — CC BY 4.0 (monthly; credit: DB-IP.com)
-      dbip_asn:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-asn.mmdb"
-        file: "dbip-asn.mmdb"
-      # ASN — GeoLite2/CC BY-SA 4.0 (twice weekly; free redistribution, no MaxMind account needed)
-      geolite2_asn:
-        enabled: true
-        url: "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-asn.mmdb"
-        file: "geolite2-asn.mmdb"
+  # GeoIP config lives under server.geoip — see PART 20: GEOIP
 
   # Blocklists: stored in {data_dir}/security/blocklists/
   # Config is under server.security.blocklists (see Blocklists Section)
@@ -10025,21 +9988,8 @@ data:
 
 ```
 {data_dir}/security/
-├── geoip/
-│   ├── user-country.mmdb        # Country — community-aggregated (PDDL, daily)
-│   ├── server-country.mmdb      # Country for server IPs (PDDL, daily)
-│   ├── iptoasn-country.mmdb     # Country via IPtoASN (PDDL, daily)
-│   ├── dbip-country.mmdb        # Country — DB-IP Lite (CC BY 4.0, monthly)
-│   ├── geolite2-country.mmdb    # Country — GeoLite2 (CC BY-SA 4.0, twice weekly)
-│   ├── dbip-city-ipv4.mmdb      # City IPv4 — DB-IP Lite (CC BY 4.0, monthly)
-│   ├── dbip-city-ipv6.mmdb      # City IPv6 — DB-IP Lite (CC BY 4.0, monthly)
-│   ├── geolite2-city-ipv4.mmdb  # City IPv4 — GeoLite2 (CC BY-SA 4.0, twice weekly)
-│   ├── geolite2-city-ipv6.mmdb  # City IPv6 — GeoLite2 (CC BY-SA 4.0, twice weekly)
-│   ├── origin-asn.mmdb          # ASN via BGP routing (PDDL, daily)
-│   ├── iptoasn-asn.mmdb         # ASN via IPtoASN (PDDL, daily)
-│   ├── dbip-asn.mmdb            # ASN — DB-IP Lite (CC BY 4.0, monthly)
-│   ├── geolite2-asn.mmdb        # ASN — GeoLite2 (CC BY-SA 4.0, twice weekly)
-│   └── .last_updated            # Timestamp file
+├── geoip/                        # see PART 20: GEOIP for file list
+│   └── .last_updated
 ├── blocklists/
 │   ├── firehol_level1.txt
 │   ├── spamhaus_drop.txt
@@ -10051,31 +10001,6 @@ data:
     ├── db.tar.gz
     └── .last_updated
 ```
-
-### GeoIP Database Details (ip-location-db)
-
-| Database | File(s) | License | Updated | Contains |
-|----------|---------|---------|---------|----------|
-| Country (community) | `user-country.mmdb` | PDDL | Daily | ISO 3166-1 country code |
-| Country (server IPs) | `server-country.mmdb` | PDDL | Daily | ISO 3166-1 country code |
-| Country (IPtoASN) | `iptoasn-country.mmdb` | PDDL | Daily | ISO 3166-1 country code |
-| Country (DB-IP Lite) | `dbip-country.mmdb` | CC BY 4.0 | Monthly | ISO 3166-1 country code |
-| Country (GeoLite2) | `geolite2-country.mmdb` | CC BY-SA 4.0 | Twice weekly | ISO 3166-1 country code |
-| City IPv4 (DB-IP Lite) | `dbip-city-ipv4.mmdb` | CC BY 4.0 | Monthly | City, state, postcode, lat/lon, timezone |
-| City IPv6 (DB-IP Lite) | `dbip-city-ipv6.mmdb` | CC BY 4.0 | Monthly | City, state, postcode, lat/lon, timezone |
-| City IPv4 (GeoLite2) | `geolite2-city-ipv4.mmdb` | CC BY-SA 4.0 | Twice weekly | City, state, postcode, lat/lon, timezone |
-| City IPv6 (GeoLite2) | `geolite2-city-ipv6.mmdb` | CC BY-SA 4.0 | Twice weekly | City, state, postcode, lat/lon, timezone |
-| ASN (BGP routing) | `origin-asn.mmdb` | PDDL | Daily | AS number, AS organization |
-| ASN (IPtoASN) | `iptoasn-asn.mmdb` | PDDL | Daily | AS number, AS organization |
-| ASN (DB-IP Lite) | `dbip-asn.mmdb` | CC BY 4.0 | Monthly | AS number, AS organization |
-| ASN (GeoLite2) | `geolite2-asn.mmdb` | CC BY-SA 4.0 | Twice weekly | AS number, AS organization |
-
-**Benefits of ip-location-db:**
-- No API key or account required — files downloaded directly from GitHub Releases
-- GeoLite2 databases freely redistributed by ip-location-db — no MaxMind account needed
-- Three tiers: PDDL (daily), CC BY 4.0 (monthly), GeoLite2/CC BY-SA 4.0 (twice weekly)
-- MMDB format compatible with oschwald/maxminddb-golang
-- Full IPv4 and IPv6 coverage
 
 ## Display Environment Detection
 
@@ -10821,7 +10746,7 @@ NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 # Print shell init for eval (auto-detect if SHELL omitted)
 --shell init [SHELL]
 # Set application mode
---mode {production|development}
+--mode {production|development|debug}
 # Set config directory
 --config {config_dir}
 # Set data directory
@@ -10878,7 +10803,7 @@ Shell Integration:
 --shell help                           - Show shell help
 
 Server Configuration:
---mode {production|development}        - Application mode (default: production)
+--mode {production|development|debug}  - Application mode (default: production)
 --config DIR                           - Config directory
 --data DIR                             - Data directory
 --cache DIR                            - Cache directory
@@ -10914,7 +10839,7 @@ Run '{project_name} <command> help' for detailed help on any command.
 | `--backup` | Directory | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) | `~/.local/share/Backups/{internal_org}/{internal_name}/` |
 | `--pid` | File | `/var/run/{internal_org}/{internal_name}.pid` | `~/.local/share/{internal_org}/{internal_name}/{internal_name}.pid` |
 
-**Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (started as root) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 5.
+**Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (started as root) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 8.
 
 **Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
 
@@ -11203,13 +11128,13 @@ PHASE 5: Server startup (actual server start)
    ├─ {data_dir}    (/var/lib/... or ~/.local/share/...)
    ├─ {cache_dir}   (/var/cache/... or ~/.cache/...)
    ├─ {log_dir}     (/var/log/... or ~/.local/log/...)
-   ├─ {backup_dir}  (see PART 5 GetBackupDir - /mnt/Backups/... if writable, else {data_dir}/backup/ in system mode)
-   └─ Never resolve ~/$HOME again after step 8g — the service account's HOME is {data_dir}
+   ├─ {backup_dir}  (see PART 8 GetBackupDir - /mnt/Backups/... if writable, else {data_dir}/backup/ in system mode)
+   └─ Never resolve ~/$HOME again after step 8h — the service account's HOME is {data_dir}
 
 8. IF RUNNING AS ROOT - setup system resources BEFORE dropping privileges:
    a. Check/create system user:
       ├─ User {project_name} exists → use it
-      └─ User missing → create {internal_name}:{internal_name} (see PART 25)
+      └─ User missing → create {internal_name}:{internal_name} (see PART 24)
    b. Create ALL directories (while still root):
       ├─ {config_dir}/ and subdirs (ssl/, tor/)
       ├─ {data_dir}/ and subdirs (db/, security/, tor/, tor/site/)
@@ -11218,7 +11143,7 @@ PHASE 5: Server startup (actual server start)
       └─ {backup_dir}/
    c. Set ownership: chown -R {internal_name}:{internal_name} on all dirs
    d. Set permissions: 0755 general dirs, 0700 sensitive (security/, ssl/, tor/)
-   e. Determine ports (see PART 15 for full port rules):
+   e. Determine ports (see PART 5 for full port rules):
       ├─ Format 1: --port {port} (single port)
       │   ├─ HTTP by default
       │   ├─ If port is 443 → HTTPS-only mode
@@ -11233,8 +11158,12 @@ PHASE 5: Server startup (actual server start)
       ├─ For each port < 1024: create and bind socket, store fd
       ├─ If ANY privileged port fails: exit with error
       └─ Unprivileged ports (>= 1024) bound later in step 18
-   g. DROP PRIVILEGES to {project_name} user
-   h. Verify privilege drop succeeded (getuid() != 0)
+   g. Start managed child processes (Tor, if tor binary available) while still root:
+      ├─ Write child config first (e.g. {config_dir}/tor/torrc) with service-user ownership
+      ├─ Spawn with setuid/setgid credentials set to {internal_name}:{internal_name}
+      └─ Children NEVER run as root — credentials are applied at spawn time
+   h. DROP PRIVILEGES to {project_name} user
+   i. Verify privilege drop succeeded (getuid() != 0)
 
 9. IF RUNNING AS USER (non-root) - setup user directories:
    ├─ Create {config_dir} (~/.config/{internal_org}/{internal_name}/)
@@ -11301,7 +11230,8 @@ PHASE 5: Server startup (actual server start)
     │   starting scheduler — clears accumulation from crashed/failed prior runs
     └─ Start scheduler goroutine
 
-17. Start Tor (if tor binary available) - see PART 32:
+17. Start Tor (if tor binary available and not already spawned in step 8g) - see PART 32:
+    ├─ Root mode → Tor already running (spawned in step 8g with {internal_name}:{internal_name} setuid credentials before the drop); skip
     ├─ tor not found in PATH → log INFO "Tor not available", skip
     ├─ tor found:
     │   ├─ Create directories: {config_dir}/tor/, {data_dir}/tor/, {data_dir}/tor/site/
@@ -11331,7 +11261,7 @@ PHASE 5: Server startup (actual server start)
 
 20. Log startup complete:
     ├─ Log "Listening on {address}:{port}"
-    ├─ Log "Mode: {production|development}"
+    ├─ Log "Mode: {production|development|debug}"
     ├─ Log "Tor: {.onion address}" (if enabled)
     └─ If first_run: display setup token in console
 
@@ -11341,7 +11271,7 @@ PHASE 5: Server startup (actual server start)
 | Step | Runs As | Why |
 |------|---------|-----|
 | 6. Determine context | any | First thing - detect if root, container, etc. |
-| 7. Resolve paths | any | Resolved ONCE and cached — mode locked from start EUID; never re-derived after 8g |
+| 7. Resolve paths | any | Resolved ONCE and cached — mode locked from start EUID; never re-derived after 8h |
 | **IF ROOT (step 8):** | | |
 | 8a. Create system user | **root** | Only root can create system users |
 | 8b. Create directories | **root** | Only root can create /etc/, /var/lib/, etc. |
@@ -11349,31 +11279,35 @@ PHASE 5: Server startup (actual server start)
 | 8d. Set permissions | **root** | Easier while root, ensures correct perms |
 | 8e. Determine ports | **root** | Need to know before binding |
 | 8f. Bind privileged ports | **root** | Only root can bind port < 1024 |
-| **8g. DROP PRIVILEGES** | **root→user** | Security: minimize time running as root |
+| 8g. Spawn children (Tor) | **root** | Children spawned with setuid/setgid {internal_name} credentials — never run as root |
+| **8h. DROP PRIVILEGES** | **root→user** | Security: minimize time running as root |
 | **IF USER (step 9):** | | |
 | 9. Setup user directories | **user** | Create ~/.config/, ~/.local/share/, etc. |
 | **COMMON PATH:** | | |
 | 10-21. Everything else | **user** | Dirs exist, privileged sockets bound (if any) |
 
 **Security principle:** Drop privileges as EARLY as possible, but AFTER:
-1. Creating directories and setting ownership
-2. Binding any privileged ports (< 1024)
+1. Creating the service user/group
+2. Creating directories/files and setting ownership + permissions
+3. Binding any privileged ports (< 1024)
+4. Spawning managed child processes (e.g. Tor) with service-user setuid/setgid credentials
 
-**What REQUIRES root (steps 8a-8f):**
+**What REQUIRES root (steps 8a-8g):**
 - Creating system directories (/etc/, /var/lib/, /var/log/, /var/cache/, /var/backups/)
 - Creating system user/group
 - chown directories to app user
 - Setting permissions on system directories
 - Binding to privileged ports (80, 443, etc.)
+- Spawning managed child processes (e.g. Tor) with setuid/setgid service-user credentials
 
 **What does NOT require root (steps 10-21):**
 - Writing files to directories owned by app user (logging, config, database, PID)
 - Binding to unprivileged ports (>= 1024)
 - Accepting connections on pre-bound privileged sockets
-- Starting child processes (tor, scheduler)
+- Starting child processes in user mode (tor, scheduler) — in root mode, Tor is spawned in step 8g before the drop
 - Signal handling
 
-**Port binding examples (see PART 15 for full rules):**
+**Port binding examples (see PART 5 for full rules):**
 
 | Config | Port(s) | Bind As | Protocol |
 |--------|---------|---------|----------|
@@ -13117,9 +13051,14 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 
     response := buildHealthResponse()
 
-    // Check shutdown state
+    // Health status → HTTP code (see Health Status Values & HTTP Codes)
     if isShuttingDown() {
         response.Status = "shutting_down"
+        w.WriteHeader(http.StatusServiceUnavailable)
+    } else if maintenanceManager.Active() {
+        response.Status = "maintenance"
+        w.WriteHeader(http.StatusServiceUnavailable)
+    } else if response.Status == "unhealthy" {
         w.WriteHeader(http.StatusServiceUnavailable)
     } else if configManager.PendingRestart() {
         response.Status = "restart_required"
@@ -13128,6 +13067,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
         // Still healthy, just needs restart
         w.WriteHeader(http.StatusOK)
     } else {
+        // healthy or degraded — still serving
         w.WriteHeader(http.StatusOK)
     }
 
@@ -13143,7 +13083,8 @@ func buildHealthResponse() *HealthResponse {
     return &HealthResponse{
         // Project info (from branding config)
         Project: ProjectInfo{
-            Name:        cfg.Branding.Name,
+            Name:        cfg.Branding.Title,
+            Tagline:     cfg.Branding.Tagline,
             Description: cfg.Branding.Description,
         },
 
@@ -13151,7 +13092,7 @@ func buildHealthResponse() *HealthResponse {
         // "healthy", "unhealthy", "degraded"
         Status:    getOverallStatus(),
         Version:   version.Version,
-        // "production" or "development"
+        // "production", "development", or "debug"
         Mode:      cfg.Server.Mode,
         Uptime:    formatUptime(startTime),
         Timestamp: time.Now().UTC(),
@@ -13299,7 +13240,7 @@ $ kill -TERM $(cat /var/run/myapp.pid)
 | `--pid` | `PID_FILE` | PID file path |
 | `--port` | `{PROJECT_NAME}_PORT` | Listen port |
 | `--address` | `LISTEN` | Listen address |
-| `--mode` | `MODE` | Application mode (production/development) |
+| `--mode` | `MODE` | Application mode (production/development/debug) |
 | (none) | `DATABASE_DIR` | SQLite database directory (Docker: `/data/db/sqlite`, Native: `{data_dir}/db/`) |
 | (none) | `BACKUP_DIR` | Backup directory (defaults to `{data_dir}/backup/`, changeable) |
 
@@ -13348,7 +13289,7 @@ func GetCacheDir(flagValue string) string {
 }
 
 // startedElevated is captured ONCE at process start, BEFORE any privilege
-// drop, and never re-evaluated. After startup step 8g drops privileges,
+// drop, and never re-evaluated. After startup step 8h drops privileges,
 // geteuid() changes but the directory mode (system vs user) must not.
 var startedElevated = isElevated()
 
@@ -15109,7 +15050,7 @@ func isSerializationError(err error) bool {
 | `build_date` | `/server/healthz`, `--version` | Same as above |
 | `go_version` | `/server/healthz` (under `runtime`) | Build metadata, not a vulnerability vector on its own |
 | `uptime` (seconds or human) | `/server/healthz` | Operational diagnostic |
-| `mode` (`production` / `development`) | `/server/healthz` | Operational diagnostic; debug is gated separately |
+| `mode` (`production` / `development` / `debug`) | `/server/healthz` | Operational diagnostic; debug output is gated separately |
 | `db_type` (`sqlite` / `postgres` / `valkey` / etc.) | `/server/healthz` | Just the engine family — no host, no creds |
 | `db_locality` (`local` / `remote`) | `/server/healthz` | Fuzzy — no host name or IP |
 | `cluster_size`, `is_primary`, `is_secondary` | `/server/healthz` | Cluster state, no addresses |
@@ -19678,7 +19619,7 @@ type HealthResponse struct {
     Project ProjectInfo `json:"project"`
 
     // 2. Overall status
-    // "healthy", "unhealthy", "degraded"
+    // "healthy", "degraded", "unhealthy", "restart_required", "maintenance", "shutting_down"
     Status         string   `json:"status"`
     // true if restart needed
     PendingRestart bool     `json:"pending_restart,omitempty"`
@@ -19695,7 +19636,7 @@ type HealthResponse struct {
     // 4. Runtime info (PART 6: application modes)
     // human readable "2d 5h 30m"
     Uptime    string    `json:"uptime"`
-    // "production" or "development"
+    // "production", "development", or "debug"
     Mode      string    `json:"mode"`
     // current UTC time
     Timestamp time.Time `json:"timestamp"`
@@ -19822,12 +19763,15 @@ type StatsInfo struct {
 | `project.tagline` | `cfg.Branding.Tagline` | 16 |
 | `project.description` | `cfg.Branding.Description` | 16 |
 | `status` | `getOverallStatus()` | - |
+| `pending_restart` | `configManager.PendingRestart()` | - |
+| `restart_reason` | `configManager.RestartSettings()` | - |
 | `version` | `version.Version` (build var) | 7 |
 | `go_version` | `runtime.Version()` | 7 |
 | `build.commit` | `version.Commit` (build var) | 7 |
 | `build.date` | `version.Date` (build var) | 7 |
 | `uptime` | `formatUptime(startTime)` | - |
 | `mode` | `cfg.Server.Mode` | 6 |
+| `timestamp` | `time.Now().UTC()` | - |
 | `cluster.*` | `clusterManager.*` | 10 |
 | `features.tor.*` | `torManager.*` | 32 |
 | `features.geoip` | `cfg.GeoIP.Enabled` (true/false) | 20 |
@@ -19867,7 +19811,7 @@ type StatsInfo struct {
 | Build commit | `<code>` | Optional | `<code>abc1234</code>` |
 | Build date | `<time>` | No | `<time datetime="2024-01-10">Jan 10, 2024</time>` |
 | Uptime | plain text | No | `2d 5h 30m` |
-| Mode | `.badge` | No | `<span class="badge badge-production">Production</span>` |
+| Mode | `.badge` | No | `<span class="badge badge-production">Production</span>` (class is `badge-{mode}`: `badge-production` / `badge-development` / `badge-debug`) |
 | Timestamp | `<time>` | No | `<time datetime="...">Jan 15, 2024 10:30 AM</time>` |
 | Cluster status | `.status` | No | `<span class="status status-ok">✅ Connected</span>` |
 | Cluster node_count | plain text | No | `3 nodes` |
@@ -19943,7 +19887,7 @@ type StatsInfo struct {
       <span class="status-icon">✅</span>
       <span class="status-text">All Systems Operational</span>
     </div>
-    <!-- Use .status-ok (healthy), .status-error (unhealthy), .status-warning (degraded) -->
+    <!-- Banner class/icon/text by status — see table below -->
 
     <!-- Version & Build Info -->
     <section class="section-card">
@@ -20078,6 +20022,17 @@ type StatsInfo struct {
 </html>
 ```
 
+**Status banner by `status` value:**
+
+| `status` | Banner class | Icon | Text |
+|----------|--------------|------|------|
+| `healthy` | `.status-ok` | ✅ | All Systems Operational |
+| `degraded` | `.status-warning` | ⚠️ | Degraded Performance |
+| `restart_required` | `.status-warning` | 🔄 | Restart Required |
+| `unhealthy` | `.status-error` | ❌ | Systems Unhealthy |
+| `maintenance` | `.status-error` | 🚧 | Maintenance in Progress |
+| `shutting_down` | `.status-error` | 🛑 | Shutting Down |
+
 **Healthz-specific styles (extends PART 16):**
 
 ```css
@@ -20125,6 +20080,8 @@ type StatsInfo struct {
 - Show countdown or "Auto-refreshing in Xs" indicator
 
 #### JSON (Accept: application/json)
+
+**Envelope exception:** health responses are BARE — no `{ "ok": ..., "data": ... }` wrapper, on any health route, in any state. Kubernetes probes, uptime monitors, and load balancers expect a flat body; the HTTP status code plus the top-level `status` field carry the health state.
 
 **Fields in canonical order (see "Field Order & Structure" above). References template PARTS.**
 
@@ -20186,7 +20143,7 @@ type StatsInfo struct {
 
 #### Security Rules (all health responses)
 
-These rules apply to the health payload in every format and on every health route (`/server/healthz`, `/api/{api_version}/server/healthz`, `/api/healthz`).
+These rules apply to the health payload in every format and on every health route (`/server/healthz`, `/healthz` alias, `/api/{api_version}/server/healthz`, `/api/healthz`).
 
 **NEVER expose in a health response:**
 
@@ -20212,7 +20169,7 @@ These rules apply to the health payload in every format and on every health rout
 | **Checks** | Service status (ok/error only) | `database: ok` |
 | **Cluster** | Public node URLs | `https://node1.example.com` |
 | **Stats** | Aggregate counts only | `requests_total: 12345` |
-| **Mode** | Production/development | `production` |
+| **Mode** | Production/development/debug | `production` |
 
 **Rule: Health can be expansive if the field is intentionally public-safe and acceptable for any unauthenticated internet viewer to see.**
 
@@ -20292,6 +20249,7 @@ When not in cluster mode:
 {
   "project": {
     "name": "My Application",
+    "tagline": "The best app ever",
     "description": "A brief description of what this application does"
   },
   "status": "healthy",
@@ -20339,10 +20297,13 @@ When not in cluster mode:
 | Field | Description |
 |-------|-------------|
 | `project.name` | Application name (from branding config) |
+| `project.tagline` | Application tagline/slogan (from branding config) |
 | `project.description` | Application description (from branding config) |
-| `status` | healthy, degraded, unhealthy |
+| `status` | healthy, degraded, unhealthy, restart_required, maintenance, shutting_down (see Health Status Values & HTTP Codes) |
+| `pending_restart` | Present (`true`) only when a config change requires a restart |
+| `restart_reason` | Settings that changed (only with `pending_restart`) |
 | `version` | Application version (SemVer) |
-| `mode` | production, development |
+| `mode` | production, development, debug |
 | `uptime` | Human-readable uptime |
 | `timestamp` | ISO 8601 timestamp |
 | `go_version` | Go runtime version |
@@ -20372,6 +20333,19 @@ When not in cluster mode:
 - CLI and agents use `/api/{api_version}/server/healthz` for cluster discovery and failover updates
 - Unversioned `/api/healthz` exists for machine-friendly versionless probing
 - Cluster nodes do **NOT** use `/server/healthz` or `/api/{api_version}/server/healthz` as the authoritative failover signal; node liveness and primary election use shared DB state and heartbeats
+
+### Health Status Values & HTTP Codes
+
+**Applies to every health route (`/server/healthz`, `/healthz` alias, `/api/{api_version}/server/healthz`, `/api/healthz`) and every format (HTML/JSON/text). The body renders normally in all states — only the HTTP status code changes.**
+
+| `status` | Meaning | HTTP code |
+|----------|---------|-----------|
+| `healthy` | All checks pass | 200 |
+| `degraded` | Some non-critical checks failing; still serving | 200 |
+| `restart_required` | Healthy, but a config change needs a restart (`pending_restart: true`) | 200 |
+| `unhealthy` | Critical checks failing | 503 |
+| `maintenance` | Maintenance mode active | 503 |
+| `shutting_down` | Graceful shutdown in progress | 503 |
 
 ## Versioning
 
@@ -22096,7 +22070,7 @@ Need additional compatible endpoints?"
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `ok` | Yes | Always `true` for success |
+| `ok` | Yes | Always `true` for success. Exception: health endpoints return the bare health object (see PART 13). |
 | `data` | Yes | Response payload |
 | `data.id` | If created | ID of created/affected resource |
 | `data.message` | No | Human-readable status message |
@@ -22622,6 +22596,8 @@ func printServerBannerAppModeLine(appMode string, useIcons bool, lang string) {
         icon := "🔒"
         if appMode == "development" {
             icon = "🔧"
+        } else if appMode == "debug" {
+            icon = "🐛"
         }
         fmt.Printf("%s %s: %s\n", icon, i18n.T(lang, "cli.running_in_mode_label"), appMode)
     } else {
@@ -22711,8 +22687,10 @@ Displayed immediately after the header line, before URLs. Shows current mode and
 | production | true | `🔒 Running in mode: production [debugging]` |
 | development | false | `🔧 Running in mode: development` |
 | development | true | `🔧 Running in mode: development [debugging]` |
+| debug | false | `🐛 Running in mode: debug` |
+| debug | true | `🐛 Running in mode: debug [debugging]` |
 
-**Note:** Development mode does NOT enable debug features — only the explicit debug flag does (`--debug` > `DEBUG` env truthy > `MODE=debug` alias). `[debugging]` shows only when the debug flag is on.
+**Note:** Development mode does NOT enable debug features — only the explicit debug flag does (`--debug` > `DEBUG` env truthy > `MODE=debug`, which defaults debug on). `[debugging]` shows only when the debug flag is on.
 
 **Port Configuration (Project-Wide, NON-NEGOTIABLE):**
 
@@ -22804,7 +22782,7 @@ formatURL(host, 8443, true)
 - HTTPS adds overhead without additional security benefit
 - Only use HTTPS on overlays when HTTPS-only mode is required (port 443)
 
-**Footer timestamp format:** `%B %-d, %Y at %H:%M:%S %Z` → `December 4, 2025 at 13:05:13 EST` — anything user-facing MUST use this format; use `%Y-%m-%dT%H:%M:%S%:z` (RFC 3339) only where machine-readability matters (API responses, logs, health endpoints)
+**Footer timestamp format:** `%B %d, %Y at %H:%M:%S %Z` → `December 04, 2025 at 13:05:13 EST` — anything user-facing MUST use this format; use `%Y-%m-%dT%H:%M:%S%:z` (RFC 3339) only where machine-readability matters (API responses, logs, health endpoints)
 
 **"Last update" MUST use build date, NEVER hardcoded.** Use `{build_datetime}` template variable which comes from `BUILD_DATE` at compile time. This ensures the footer always shows when the binary was built, not a static date in the source code.
 
@@ -24018,6 +23996,11 @@ document.addEventListener('click', function(e) {
   white-space: nowrap;
 }
 
+/* Mode badges (class is badge-{mode}) */
+.badge-production { background: var(--color-success-bg); color: var(--color-success); }
+.badge-development { background: var(--color-warning-bg); color: var(--color-warning); }
+.badge-debug { background: var(--color-error-bg); color: var(--color-error); }
+
 @media (min-width: 768px) {
   .badge {
     font-size: 0.875rem;
@@ -24283,46 +24266,54 @@ document.addEventListener('click', function(e) {
 **All components use these CSS variables for consistent theming:**
 
 ```css
-:root {
-  /* Backgrounds */
-  --color-bg: #1a1a2e;
-  --color-bg-secondary: #16213e;
-  --color-bg-card: #1e1e3f;
-  --color-bg-hover: #2a2a4e;
-  --color-bg-active: #3a3a5e;
+html.theme-dark {
+  /* Backgrounds — dark palette */
+  --color-bg: #282a36;
+  --color-bg-secondary: #21222c;
+  --color-bg-card: #2b2d3a;
+  --color-bg-hover: #343746;
+  --color-bg-active: #44475a;
   --color-code-bg: rgba(255, 255, 255, 0.1);
 
   /* Text */
-  --color-text: #eaeaea;
-  --color-muted: #888;
+  --color-text: #f8f8f2;
+  --color-muted: #6272a4;
 
   /* Borders */
-  --color-border: #333;
-  --color-border-hover: #555;
+  --color-border: #44475a;
+  --color-border-hover: #6272a4;
 
   /* Status colors */
-  --color-success: #4ade80;
-  --color-success-bg: rgba(74, 222, 128, 0.15);
-  --color-error: #f87171;
-  --color-error-bg: rgba(248, 113, 113, 0.15);
-  --color-warning: #fbbf24;
-  --color-warning-bg: rgba(251, 191, 36, 0.15);
-  --color-primary: #60a5fa;
-  --color-primary-bg: rgba(96, 165, 250, 0.15);
+  --color-success: #50fa7b;
+  --color-success-bg: rgba(80, 250, 123, 0.15);
+  --color-error: #ff5555;
+  --color-error-bg: rgba(255, 85, 85, 0.15);
+  --color-warning: #ffb86c;
+  --color-warning-bg: rgba(255, 184, 108, 0.15);
+  --color-primary: #bd93f9;
+  --color-primary-bg: rgba(189, 147, 249, 0.15);
 }
 
-/* Light theme overrides */
+/* Light theme overrides — light palette, based on GitHub Light */
 html.theme-light {
   --color-bg: #ffffff;
-  --color-bg-secondary: #f8f9fa;
+  --color-bg-secondary: #f6f8fa;
   --color-bg-card: #ffffff;
-  --color-bg-hover: #e9ecef;
-  --color-bg-active: #dee2e6;
+  --color-bg-hover: #eff2f5;
+  --color-bg-active: #e6eaef;
   --color-code-bg: rgba(0, 0, 0, 0.05);
-  --color-text: #212529;
-  --color-muted: #6c757d;
-  --color-border: #dee2e6;
-  --color-border-hover: #adb5bd;
+  --color-text: #1f2328;
+  --color-muted: #59636e;
+  --color-border: #d1d9e0;
+  --color-border-hover: #818b98;
+  --color-success: #1a7f37;
+  --color-success-bg: rgba(26, 127, 55, 0.12);
+  --color-error: #d1242f;
+  --color-error-bg: rgba(209, 36, 47, 0.12);
+  --color-warning: #9a6700;
+  --color-warning-bg: rgba(154, 103, 0, 0.12);
+  --color-primary: #0969da;
+  --color-primary-bg: rgba(9, 105, 218, 0.12);
 }
 ```
 
@@ -26662,22 +26653,22 @@ src/server/template/
 ```css
 /* common.css - theme variables */
 html.theme-dark {
-  --bg-color: #1a1a2e;
-  --text-color: #eaeaea;
-  --border-color: #333;
+  --color-bg: #282a36;
+  --color-text: #f8f8f2;
+  --color-border: #44475a;
   /* ... all theme colors ... */
 }
 
 html.theme-light {
-  --bg-color: #ffffff;
-  --text-color: #212529;
-  --border-color: #dee2e6;
+  --color-bg: #ffffff;
+  --color-text: #1f2328;
+  --color-border: #d1d9e0;
   /* ... all theme colors ... */
 }
 
 /* public.css and admin.css use the SAME variables */
-.sidebar { background: var(--bg-color); }
-.header { color: var(--text-color); }
+.sidebar { background: var(--color-bg); }
+.header { color: var(--color-text); }
 ```
 
 **Theme preference source:**
@@ -26755,13 +26746,9 @@ src/server/static/
 **CSS Variables (common.css):**
 ```css
 :root {
-  /* Colors */
-  --primary-color: #007bff;
-  --success-color: #28a745;
-  --warning-color: #ffc107;
-  --danger-color: #dc3545;
-  --bg-color: #ffffff;
-  --text-color: #212529;
+  /* Colors — reuse the --color-* variables from the CSS Variable Reference
+     above (defined once in html.theme-dark / html.theme-light); never redefine them
+     here with different names or values. */
 
   /* Typography */
   --font-family: system-ui, -apple-system, sans-serif;
@@ -26775,7 +26762,6 @@ src/server/static/
 
   /* Borders */
   --border-radius: 0.25rem;
-  --border-color: #dee2e6;
 }
 ```
 
@@ -27070,7 +27056,7 @@ Mobile:
   right: -280px;           /* Hidden off-screen right */
   width: 280px;
   height: 100vh;
-  background: var(--bg-color);
+  background: var(--color-bg);
   transition: right 0.3s ease;
   z-index: 1001;
 }
@@ -27403,6 +27389,8 @@ Full CSS rules (custom properties, theming, layout): see "CSS Rules" earlier in 
 - ReadTheDocs documentation (if possible)
 - All interactive elements
 
+**Scope split:** Web, Swagger, and GraphiQL consume the literal hex palette below directly. CLI and TUI map the same semantic roles to ANSI-safe colors instead of literal hex — see "CLI/TUI Color Mapping" below. Native GUI follows platform light/dark theming rather than painting widgets with the literal hex palette — see "GUI Theming" below.
+
 **Three Required Themes:**
 
 | Theme | When Active | Default | Color Scheme |
@@ -27438,7 +27426,7 @@ Full CSS rules (custom properties, theming, layout): see "CSS Rules" earlier in 
 
 ### Unified Color Palette
 
-**Colors are defined ONCE in Go and used everywhere - Web CSS, TUI, CLI, GUI.**
+**Colors are defined ONCE in Go, as the literal hex source of truth for Web CSS, Swagger, and GraphiQL.** CLI, TUI, and GUI derive their theming from the same semantic roles but resolve them differently (see below) rather than consuming the hex values directly.
 
 ```go
 // src/common/theme/colors.go
@@ -27461,19 +27449,87 @@ type ThemePalette struct {
 }
 
 var ThemePaletteDark = ThemePalette{
-    Background: "#1a1b26", Foreground: "#c0caf5",
-    Primary: "#7aa2f7", Secondary: "#9ece6a", Accent: "#bb9af7",
-    Success: "#9ece6a", Warning: "#e0af68", Error: "#f7768e", Info: "#7dcfff",
-    Surface: "#24283b", SurfaceAlt: "#1f2335", Border: "#414868", Muted: "#565f89",
+    Background: "#282a36", Foreground: "#f8f8f2",
+    Primary: "#bd93f9", Secondary: "#50fa7b", Accent: "#ff79c6",
+    Success: "#50fa7b", Warning: "#ffb86c", Error: "#ff5555", Info: "#8be9fd",
+    Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#6272a4",
 }
 
 var ThemePaletteLight = ThemePalette{
-    Background: "#ffffff", Foreground: "#1a1b26",
-    Primary: "#2e7de9", Secondary: "#587539", Accent: "#7847bd",
-    Success: "#587539", Warning: "#8c6c3e", Error: "#c64343", Info: "#007197",
-    Surface: "#f5f5f5", SurfaceAlt: "#e9e9ec", Border: "#c0caf5", Muted: "#6172b0",
+    Background: "#ffffff", Foreground: "#1f2328",
+    Primary: "#0969da", Secondary: "#1a7f37", Accent: "#8250df",
+    Success: "#1a7f37", Warning: "#9a6700", Error: "#d1242f", Info: "#0969da",
+    Surface: "#f6f8fa", SurfaceAlt: "#eff2f5", Border: "#d1d9e0", Muted: "#59636e",
 }
 ```
+
+### CLI/TUI Color Mapping
+
+**CLI and TUI do NOT consume the literal hex palette above** — terminals
+render a fixed, user-configured 16/256-color set, so forcing exact hex
+values is not appropriate. Instead, map the same semantic roles to the
+nearest ANSI color:
+
+| Role | Dark ANSI | Light ANSI |
+|------|-----------|------------|
+| `Foreground` | `BrightWhite` | `Black` |
+| `Muted` | `White` | `DarkGray` |
+| `Primary` / `Accent` | `BrightMagenta` | `Blue` |
+| `Secondary` / `Success` | `BrightGreen` | `Green` |
+| `Warning` | `BrightYellow` | `Yellow` |
+| `Error` | `BrightRed` | `Red` |
+| `Info` | `BrightBlue` | `Blue` |
+
+- Respect `NO_COLOR` — `colors: ColorEnabled(nil)` (PART 8) already covers
+  the full precedence order (CLI flag > config > `NO_COLOR` > TTY/`TERM`
+  auto-detect); CLI/TUI output MUST gate on that same result, never a
+  separate ad hoc check, and strip all ANSI color when it is `false`
+- `lipgloss.AdaptiveColor` (TUI) and the CLI output package select the ANSI
+  name above per role and per theme — never a hardcoded hex/RGB value
+- True-color terminals MAY additionally accept the literal hex palette as
+  an opt-in enhancement, but the ANSI mapping is the required baseline
+
+```go
+// TerminalPalette holds ANSI 16-color indices (0-15) for CLI/TUI — never
+// the literal hex ThemePalette. lipgloss.Color() and the ESC[38;5;{n}m
+// escape both accept these indices directly.
+type TerminalPalette struct {
+    Foreground string `json:"foreground"`
+    Muted      string `json:"muted"`
+    Primary    string `json:"primary"`
+    Success    string `json:"success"`
+    Warning    string `json:"warning"`
+    Error      string `json:"error"`
+    Info       string `json:"info"`
+    Border     string `json:"border"`
+}
+
+var TerminalPaletteDark = TerminalPalette{
+    Foreground: "15", Muted: "7", Primary: "13",
+    Success: "10", Warning: "11", Error: "9", Info: "12", Border: "13",
+}
+
+var TerminalPaletteLight = TerminalPalette{
+    Foreground: "0", Muted: "8", Primary: "4",
+    Success: "2", Warning: "3", Error: "1", Info: "4", Border: "4",
+}
+```
+
+- TUI: `lipgloss` (via `termenv`) auto-detects `NO_COLOR` and downgrades to
+  plain output on its own — no additional check needed in
+  `StylesFromTerminalPalette`
+- CLI: gate explicitly on `ColorEnabled(nil)` (PART 8) as shown in
+  "CLI Colored Output" below — raw `fmt.Printf` ANSI escapes are not
+  NO_COLOR-aware by themselves
+
+### GUI Theming
+
+**Native GUI does NOT consume the literal hex palette above either** —
+native widget theming should follow the OS, not a custom app palette.
+`src/client/gui/theme_*.go` only detects light/dark (see System Theme
+Detection below) and lets the native toolkit (GTK/Cocoa/Win32) apply its
+own light/dark widget theme; it does not paint individual widgets with
+the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
 
 ### System Theme Detection (Cross-Platform)
 
@@ -28338,15 +28394,15 @@ When admin edits `custom_html`, show:
 | `{project_name}` | Project name |
 | `{project_org}` | Organization name |
 | `{project_version}` | Application version |
-| `{build_datetime}` | Build date/time (`%B %-d, %Y at %H:%M:%S %Z`) |
-| `{onion_address}` | Tor `.onion` address (only when Tor enabled and running) |
+| `{build_datetime}` | Build date/time (`%B %d, %Y at %H:%M:%S %Z`) |
+| `{onion_address}` | Tor `.onion` address (only when Tor is enabled, running, and an address is published; empty otherwise) |
 
 ### Default Application Footer (Always Shown)
 
 ```html
 <footer class="footer">
-  <!-- Onion address (only shown if Tor is enabled and running) -->
-  {{ if and .TorEnabled .TorRunning }}
+  <!-- Onion address (only shown if Tor is enabled, running, and an onion address is published) -->
+  {{ if and .TorEnabled .TorRunning .OnionAddress }}
   <p class="footer-onion">
     <a href="/server/help#tor-access" aria-label="Tor Support">🧅</a>
     <code class="onion-address">{onion_address}</code>
@@ -28425,11 +28481,11 @@ When admin edits `custom_html`, show:
 ```css
 .admin-footer {
   padding: var(--spacing-sm) var(--spacing-md);
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--border-color);
+  background: var(--color-bg-secondary);
+  border-top: 1px solid var(--color-border);
   text-align: center;
   font-size: 0.875rem;
-  color: var(--text-muted);
+  color: var(--color-muted);
 }
 
 .admin-footer-content {
@@ -28441,16 +28497,16 @@ When admin edits `custom_html`, show:
 }
 
 .admin-footer-separator {
-  color: var(--text-muted);
+  color: var(--color-muted);
 }
 
 .admin-footer a {
-  color: var(--text-muted);
+  color: var(--color-muted);
   text-decoration: none;
 }
 
 .admin-footer a:hover {
-  color: var(--primary-color);
+  color: var(--color-primary);
   text-decoration: underline;
 }
 
@@ -28460,9 +28516,9 @@ When admin edits `custom_html`, show:
   margin-right: 0.25rem;
 }
 
-.status-ok { color: var(--success-color); }
-.status-warning { color: var(--warning-color); }
-.status-error { color: var(--danger-color); }
+.status-ok { color: var(--color-success); }
+.status-warning { color: var(--color-warning); }
+.status-error { color: var(--color-error); }
 ```
 
 **Admin Footer Contents:**
@@ -28669,8 +28725,8 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
   left: 0;
   right: 0;
   width: 100%;
-  background: #7c5295;  /* Purple/magenta - or var(--accent-color) */
-  color: #ffffff;
+  background: var(--color-primary);
+  color: white;
   z-index: 9999;
 }
 
@@ -28692,7 +28748,7 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 }
 
 .cookie-banner .policy-link {
-  color: #ffffff;
+  color: white;
   text-decoration: underline;
 }
 
@@ -28710,7 +28766,7 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 .cookie-banner .btn-decline {
   background: transparent;
   border: none;
-  color: #ffffff;
+  color: white;
   padding: 0.625rem 1.5rem;
   cursor: pointer;
   font-size: 0.9rem;
@@ -28721,9 +28777,9 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 }
 
 .cookie-banner .btn-accept {
-  background: #ffffff;
+  background: white;
   border: none;
-  color: #7c5295;
+  color: var(--color-primary);
   padding: 0.625rem 1.5rem;
   cursor: pointer;
   font-size: 0.9rem;
@@ -29373,9 +29429,9 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
 </div>
 ```
 
-**Tor Access section (only shown if Tor is enabled and running):**
+**Tor Access section (only shown if Tor is enabled, running, and an onion address is published):**
 ```html
-{{ if and .TorEnabled .TorRunning }}
+{{ if and .TorEnabled .TorRunning .OnionAddress }}
 <section id="tor-access" class="tor-access">
   <h3>Tor Access</h3>
   <p>This application is available as a Tor hidden service for enhanced privacy.</p>
@@ -30745,7 +30801,7 @@ Admin Panel Header:
 | Setting | Control | Default | Restart | Description |
 |---------|---------|---------|---------|-------------|
 | `port` | Number | `64580` | ⚠️ Yes | Server listen port |
-| `mode` | Dropdown | `production` | ⚠️ Yes | `production` / `development` |
+| `mode` | Dropdown | `production` | ⚠️ Yes | `production` / `development` / `debug` |
 | `fqdn` | Text | (auto) | No | Fully qualified domain name |
 | `address` | Text | `[::]` | ⚠️ Yes | Listen address |
 
@@ -33640,7 +33696,9 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 **Local Tasks (run on each node):**
 - `session_cleanup`
 - `token_cleanup`
+- `log_rotation`
 - `healthcheck_self`
+- `tor_health`
 - `cluster_heartbeat`
 
 ### Task Locking (Cluster Mode)
@@ -33868,9 +33926,63 @@ Shutdown complete
 
 ## Overview
 
-**ALL projects MUST have built-in GeoIP support using sapics/ip-location-db.**
+**ALL server-capable projects MUST have built-in GeoIP support using sapics/ip-location-db.**
 
-GeoIP databases are NEVER embedded - they are downloaded on first run and updated via scheduler.
+GeoIP databases are NEVER embedded in the binary — they are downloaded on first run and kept updated via the built-in scheduler (see PART 19: SCHEDULER). First run works with zero config: GeoIP defaults to enabled with no country blocking (`deny_countries`/`allow_countries` both empty).
+
+## GeoIP Is a Risk Signal — Never the Sole Access Gate (NON-NEGOTIABLE)
+
+**GeoIP MUST be treated as one risk signal among many — never as the sole access-control gate.** A request from a blocked country MUST still pass through every other layer of the security pipeline (rate limiting, authentication, authorization, input validation, audit logging). Conversely, a request from an allowed country MUST NOT skip any check on the assumption that "the country is trusted".
+
+| Rule | Detail |
+|------|--------|
+| **Never sole gate** | Country / ASN / city signals can raise risk score, trigger MFA, lower rate-limit thresholds, or feed audit logs — they MUST NOT be the only thing standing between an attacker and a resource. |
+| **Always alongside, not instead of** | Country check runs alongside or after rate limiting and authentication, never replacing them. A blocked-country request still consumes rate-limit budget and is still logged with its identity. |
+| **VPN / proxy / Tor caveat** | Country data is trivially bypassed via VPN, residential proxy, or Tor. Treat any blocking decision based on country as advisory, not authoritative. |
+| **GeoIP-only auth is forbidden** | "Allow if country = US" is not authentication. Login, API keys, session cookies, and tokens are still required regardless of source country. |
+| **Failure mode** | If a GeoIP database is missing, stale, or the lookup fails, the request MUST be processed by the rest of the pipeline normally (fail-open for GeoIP, fail-closed for real auth). Never block a request because a GeoIP lookup errored. |
+| **Private/internal IPs** | RFC 1918 / RFC 4193 / loopback addresses are never looked up or country-blocked. |
+
+## Database Sources (ip-location-db) — Canonical, Single Source Per Category
+
+All databases come from [sapics/ip-location-db](https://github.com/sapics/ip-location-db), distributed via the jsDelivr CDN under the `@ip-location-db` npm scope — no API key, account, or license agreement required at download time.
+
+**Go library:** use `github.com/oschwald/maxminddb-golang` — NOT `geoip2-golang`. ip-location-db embeds custom `database_type` strings (`asn ipv4`, `city ipv6`, `country ipvAll`, etc.) that `geoip2.Open()` rejects with `InvalidDatabaseError`. Decode into project-defined structs matching the field tables below.
+
+| Category | Package / File | CDN URL | Fields |
+|----------|-----------------|---------|--------|
+| ASN | `@ip-location-db/asn-mmdb` → `asn.mmdb` | `https://cdn.jsdelivr.net/npm/@ip-location-db/asn-mmdb/asn.mmdb` | `autonomous_system_number`, `autonomous_system_organization` |
+| Country | `@ip-location-db/geo-whois-asn-country-mmdb` → `geo-whois-asn-country.mmdb` | `https://cdn.jsdelivr.net/npm/@ip-location-db/geo-whois-asn-country-mmdb/geo-whois-asn-country.mmdb` | `country_code` |
+| City (IPv4) | `@ip-location-db/dbip-city-mmdb` → `dbip-city-ipv4.mmdb` | `https://cdn.jsdelivr.net/npm/@ip-location-db/dbip-city-mmdb/dbip-city-ipv4.mmdb` | `city`, `country_code`, `state1`, `state2`, `postcode`, `latitude`, `longitude`, `timezone` |
+| City (IPv6) | `@ip-location-db/dbip-city-mmdb` → `dbip-city-ipv6.mmdb` | `https://cdn.jsdelivr.net/npm/@ip-location-db/dbip-city-mmdb/dbip-city-ipv6.mmdb` | (same fields as City IPv4) |
+
+**No separate "WHOIS" database.** Earlier drafts of this spec described a combined WHOIS lookup exposing a `registrant_org` field — no such dataset exists in ip-location-db. The `geo-whois-asn-country` package name is misleading: despite the name, it exposes only `country_code` (merged from RIR geofeed, whois, and ASN data at the NRO's publishing layer — the merge happens upstream, not in the file this project consumes). Organization-name data available to this project comes solely from the ASN database's `autonomous_system_organization` field (a BGP/RIR-derived AS holder name, not an RDAP/WHOIS registrant record) — use that field directly and do not label it "WHOIS" anywhere in code, config, or docs.
+
+**Do not use MaxMind GeoLite2 as an alternative or fallback.** GeoLite2 requires acceptance of the MaxMind GeoLite2 EULA in addition to CC BY-SA 4.0 attribution — stricter terms (e.g. redistribution and update-frequency restrictions) than the CC BY 4.0 sources above. It is not zero-config-compatible with this project's "first run works with zero config, no account required" rule.
+
+## License & Attribution (NON-NEGOTIABLE)
+
+**All three databases above are licensed CC BY 4.0. Attribution is a license condition, not an optional courtesy.**
+
+| Database | License | Underlying Source(s) |
+|----------|---------|-----------------------|
+| ASN | CC BY 4.0 | RouteViews, NRO, DB-IP (merged) |
+| Country | CC BY 4.0 | NRO (RIR whois + geofeed + ASN data, merged) |
+| City | CC BY 4.0 | DB-IP |
+
+**Required, verbatim, on a page reachable from every screen that displays GeoIP-derived data (e.g. an "About" or footer link) AND in `LICENSE.md`'s third-party attribution section (see PART 2):**
+
+```html
+<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>
+```
+
+```text
+Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO).
+```
+
+- Attribution MUST be visible on the page — not hidden behind a click-through, tooltip, or collapsed section
+- Both notices are required together; the DB-IP notice alone does not cover the NRO-sourced country data, and vice versa
+- If a future database swap changes the license (e.g. adding a PDDL-only source), update this section — do not carry stale attribution for a database no longer in use, and do not drop attribution for one still in use
 
 ## Configuration
 
@@ -33882,80 +33994,51 @@ server:
     # Directory for downloaded MMDB files
     dir: "{data_dir}/security/geoip"
 
-    # Update schedule (handled by scheduler, see PART 19)
-    # Default: weekly on Sunday 03:00
+    # Update schedule handled by the scheduler (see PART 19: SCHEDULER)
+    # Default: weekly, Sunday 03:00 local
 
     # Country blocking - ISO 3166-1 alpha-2 codes (e.g., CN, RU, KP)
-    # Two modes (mutually exclusive - set ONE or NEITHER, not both):
+    # Two modes (set ONE or NEITHER, never rely on both at once):
     #   deny_countries:  block listed countries, allow all others
     #   allow_countries: allow ONLY listed countries, block all others
-    # If both are set, allow_countries takes precedence (allowlist mode)
+    # If both are set, allow_countries wins (allowlist mode takes precedence)
     # Allowlisted IPs (server.security.allowlist) always bypass country blocking
     deny_countries: []
     allow_countries: []
 
-    # Which lookup categories to enable
-    # The per-source MMDB files, URLs, and licenses are defined under
-    # data.geoip.databases (PART 7) — this section only toggles categories.
-    # All files are MMDB format; city databases ship IPv4 and IPv6 as
-    # SEPARATE files (no combined MMDB) — see PART 7.
+    # Which databases to download and use - all three are CC BY 4.0 and
+    # require the attribution above whenever their data is used
     databases:
-      # ASN lookup - AS number and organization name
-      asn: true
-      # Country lookup - country code (ISO 3166-1)
-      country: true
-      # City lookup - city, country_code, state1, state2, postcode, lat/lon, timezone
-      city: true
+      asn: true      # autonomous_system_number, autonomous_system_organization
+      country: true  # country_code
+      city: true     # city, country_code, state1, state2, postcode, lat/lon, timezone
 ```
 
-## Database Sources (ip-location-db)
+| Config Key | Description |
+|------------|-------------|
+| `geoip.enabled` | Turn GeoIP on/off entirely |
+| `geoip.dir` | Directory the downloaded `.mmdb` files live in |
+| `geoip.deny_countries` | ISO 3166-1 alpha-2 codes to block; all others allowed |
+| `geoip.allow_countries` | ISO 3166-1 alpha-2 codes to allow exclusively; wins if both lists are set |
+| `geoip.databases.asn` | Enable ASN lookups |
+| `geoip.databases.country` | Enable country lookups |
+| `geoip.databases.city` | Enable city lookups |
 
-All databases from [sapics/ip-location-db](https://github.com/sapics/ip-location-db) - no API key required.
-
-**Go library:** use `github.com/oschwald/maxminddb-golang` — NOT `geoip2-golang`. ip-location-db embeds custom `database_type` strings (`asn ipv4`, `city ipv6`, `country ipvAll`, etc.) that `geoip2.Open()` rejects with `InvalidDatabaseError`. Field names, type strings, and Go struct definitions are in `~/.claude/memory/security_conventions.md`.
-
-**The authoritative list of MMDB files, download URLs, licenses, and update cadence is PART 7 → "GeoIP Database Details (ip-location-db)"** — per-source files (e.g. `user-country.mmdb`, `dbip-country.mmdb`, `dbip-city-ipv4.mmdb`, `dbip-city-ipv6.mmdb`, `origin-asn.mmdb`) downloaded from GitHub Releases (`https://github.com/sapics/ip-location-db/releases/download/latest/...`). Do not duplicate that table here.
-
-**Lookup Categories (fields available):**
-
-| Category | Fields Available |
-|----------|------------------|
-| ASN | `autonomous_system_number`, `autonomous_system_organization` |
-| Country | `country_code` (ISO 3166-1 alpha-2) |
-| City | `city`, `country_code`, `state1`, `state2`, `postcode`, `latitude`, `longitude`, `timezone` (IPv4 and IPv6 are separate files) |
-
-## Admin Panel (/server/{admin_path}/config/network/geoip)
-
-| Element | Type | Description |
-|---------|------|-------------|
-| Enable GeoIP | Toggle | Turn GeoIP on/off |
-| Country mode | Dropdown | `none`, `deny` (blocklist), `allow` (allowlist-only) |
-| Deny countries | Tag input | ISO 3166-1 alpha-2 codes to block (when mode=deny) |
-| Allow countries | Tag input | ISO 3166-1 alpha-2 codes to allow exclusively (when mode=allow) |
-| ASN database | Toggle | Enable ASN lookups |
-| Country database | Toggle | Enable country lookups |
-| City database | Toggle | Enable city lookups |
-| Last update | Read-only | When databases were last updated |
-| Update now | Button | Force immediate update |
-
-**Country Blocking Behavior:**
+**Country blocking behavior:**
 
 | Configuration | Behavior |
-|---------------|----------|
-| Both empty (default) | No country blocking — all countries allowed |
+|----------------|----------|
+| Both lists empty (default) | No country blocking — every country allowed |
 | `deny_countries: [CN, RU]` | Block CN and RU, allow all others |
-| `allow_countries: [US, CA, GB]` | Allow ONLY US, CA, GB — block all others |
-| Both set | `allow_countries` wins (allowlist mode) |
+| `allow_countries: [US, CA, GB]` | Allow ONLY US, CA, GB — block everything else |
+| Both lists set | `allow_countries` wins (allowlist mode) |
 
 **Notes:**
-- Uses ISO 3166-1 alpha-2 country codes (2 letters, uppercase)
+- ISO 3166-1 alpha-2 country codes only (2 letters, uppercase)
 - Allowlisted IPs (`server.security.allowlist`) always bypass country blocking
-- Requires `country.mmdb` database — if missing, country blocking is skipped with a warning
-- Tor exit nodes: blocked/allowed based on exit node country, not user origin
-- Private/internal IPs (RFC 1918) are never country-blocked
-
----
-
+- Country blocking requires the Country database; if it's missing or disabled, country blocking is skipped with a logged warning (fail-open per the risk-signal rule above)
+- Tor exit nodes are evaluated by exit-node country, not by any inferred user origin
+- Private/internal IPs (RFC 1918, RFC 4193, loopback) are never looked up or country-blocked
 
 # PART 21: METRICS
 
@@ -38395,6 +38478,7 @@ docker:
 		--build-arg VERSION="$(VERSION)" \
 		--build-arg BUILD_DATE="$(BUILD_DATE)" \
 		--build-arg COMMIT_ID="$(COMMIT_ID)" \
+		--build-arg OFFICIAL_SITE="$(OFFICIAL_SITE)" \
 		-t $(REGISTRY):$(VERSION) \
 		-t $(REGISTRY):latest \
 		.
@@ -38903,8 +38987,8 @@ All compose files mount two volumes:
 
 ```yaml
 volumes:
-  - './volumes/config:/config:z'
-  - './volumes/data:/data:z'
+  - ./volumes/config:/config:z
+  - ./volumes/data:/data:z
 ```
 
 | Host Path | Container Path |
@@ -39019,7 +39103,8 @@ ARG TARGETARCH
 ARG VERSION=dev
 ARG BUILD_DATE
 ARG COMMIT_ID
-ARG OFFICIAL_SITE=""
+# Optional: set via --build-arg OFFICIAL_SITE=... (empty by default)
+ARG OFFICIAL_SITE
 
 WORKDIR /app
 
@@ -39089,8 +39174,8 @@ EXPOSE 80
 # Stop signal for graceful shutdown
 STOPSIGNAL SIGRTMIN+3
 
-# Health check (start period allows for service initialization)
-HEALTHCHECK --start-period=90s --interval=10s --timeout=5s --retries=3 \
+# Health check (long start period for services that need initialization)
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
     CMD /usr/local/bin/{project_name} --status || exit 1
 
 # Use tini as init with signal propagation
@@ -39214,15 +39299,17 @@ exec $APP_BIN $FLAGS "$@"
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `TZ` | `America/New_York` | Timezone for app and scheduler |
-| `MODE` | `development` | `production` (strict) or `development` (relaxed) |
+| `MODE` | `development` | `production` (`prod`) strict · `development` (`dev`/`devel`) relaxed · `debug` explicit-only |
 | `DEBUG` | `false` | Enable ALL debug features (pprof, expvar, detailed logging) |
 | `ADDRESS` | `0.0.0.0` | Listen address |
 | `PORT` | `80` | Listen port (update docker-compose ports: to match) |
 
 **MODE vs DEBUG:**
-- `MODE=development`: Relaxed security, verbose logging, no caching (sensible for local dev)
-- `MODE=production`: Strict security, minimal logging, caching enabled
-- `DEBUG=true`: Enables debug endpoints (`/debug/*`), regardless of MODE
+- `MODE=production` (shortcut `prod` — the default): Strict security, minimal logging, full output/log sanitization
+- `MODE=development` (shortcuts `dev` / `devel`): In between production and debug — relaxed security, verbose logging, sanitization still fully enforced
+- `MODE=debug`: Explicit opt-in only — NEVER implied or auto-enabled. Minimal sanitization (internals, dumps, stack traces may be exposed). Credentials (keys, tokens, passwords, secrets) are ALWAYS redacted in every mode, no exceptions
+- `DEBUG=truthy`: Enables debug endpoints (`/debug/*`) regardless of MODE; nothing else may auto-enable debug
+- Caching: every mode uses the cache when one is configured — cache use is config-driven, not mode-driven
 
 **Note:** Boolean env vars accept all truthy/falsy values (see Boolean Values table). Examples: `DEBUG=yes`, `DEBUG=enable`, `DEBUG=1`, `DEBUG=on`.
 
@@ -39235,6 +39322,7 @@ exec $APP_BIN $FLAGS "$@"
 | Requirement | Value |
 |-------------|-------|
 | `build:` | **NEVER include** |
+| `image:` tag | `:latest` in `docker-compose.yml` (production) · `:devel` in `docker-compose.dev.yml` and `docker-compose.test.yml` |
 | `version:` | **NEVER include** |
 | `name:` | `{project_name}` (top-level) |
 | `container_name:` | `{project_name}-app` (main), `{project_name}-cache` (valkey) |
@@ -39273,7 +39361,6 @@ services:
       PORT: 80
       TZ: ${TZ:-America/New_York}
       CONTAINER_NAME: {project_name}-app
-      HOSTNAME: ${BASE_HOST_NAME:-$HOSTNAME}
       CACHE_URL: valkey://{project_name}-cache:6379
     volumes:
       - ./volumes/config:/config:z
@@ -39376,9 +39463,7 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
-      HOSTNAME: ${BASE_HOST_NAME:-$HOSTNAME}
-      DB_HOST: {project_name}-db
+      CONTAINER_NAME: {project_name}-app      DB_HOST: {project_name}-db
       DB_NAME: {project_name}
       DB_USER: {project_name}
       CACHE_URL: valkey://{project_name}-cache:6379
@@ -39513,9 +39598,7 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
-      HOSTNAME: ${BASE_HOST_NAME:-$HOSTNAME}
-    volumes:
+      CONTAINER_NAME: {project_name}-app    volumes:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z
     ports:
@@ -39586,11 +39669,12 @@ COPY src/ ./src/
 
 # Build static binary (CGO_ENABLED=0)
 ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_TIME=unknown
+ARG COMMIT_ID=unknown
+ARG BUILD_DATE=unknown
+ARG OFFICIAL_SITE=
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
+    -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildDate=${BUILD_DATE}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o {project_name} ./src
 
 # =============================================================================
@@ -39644,10 +39728,10 @@ ENV PORT=80 \
 # Only expose app port - db/cache are internal
 EXPOSE 80
 
-HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=3 \
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
     CMD /usr/local/bin/{project_name} --status || exit 1
 
-ENTRYPOINT ["tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 ```
 
 **All-in-One supervisor config (`docker/rootfs/etc/supervisor/conf.d/services.conf`):**
@@ -40049,8 +40133,8 @@ services:
     pull_policy: always
     logging: *default-logging
     environment:
-      DEBUG: 1
-      MODE: dev
+      DEBUG: true
+      MODE: development
       PORT: 80
       TZ: ${TZ:-America/New_York}
     volumes:
@@ -40114,7 +40198,6 @@ services:
       PORT: 80
       TZ: ${TZ:-America/New_York}
       CONTAINER_NAME: {project_name}-app
-      HOSTNAME: ${BASE_HOST_NAME:-$HOSTNAME}
       CACHE_URL: valkey://{project_name}-cache:6379
       # DOMAIN (optional - auto-detects from reverse proxy headers)
       # DOMAIN: myapp.com,www.myapp.com
@@ -40172,7 +40255,7 @@ cd "$TEMP_DIR" && docker compose up -d
 
 **Location:** `docker/docker-compose.test.yml`
 
-**✅ FOR AI AND AUTOMATED TESTING.** `DEBUG`/`MODE: dev` on, `172.17.0.1:` bind, valkey cache included with ephemeral `tmpfs` storage (no persistent volume). **The project's `tests/` scripts are AI's preferred interface** — prefer `tests/run_tests.sh` / `tests/docker.sh` over invoking this file directly. Direct invocation (copy to temp dir, run from there) is only a fallback when no `tests/` script exists yet.
+**✅ FOR AI AND AUTOMATED TESTING.** `:devel` image, `DEBUG: true`/`MODE: development`, `172.17.0.1:` bind, valkey cache included with ephemeral `tmpfs` storage (no persistent volume). **The project's `tests/` scripts are AI's preferred interface** — prefer `tests/run_tests.sh` / `tests/docker.sh` over invoking this file directly. Direct invocation (copy to temp dir, run from there) is only a fallback when no `tests/` script exists yet.
 
 ```yaml
 name: {project_name}-test
@@ -40185,14 +40268,15 @@ x-logging: &default-logging
 
 services:
   {project_name}:
-    image: {PLATFORM_CONTAINER_REGISTRY}/{project_org}/{internal_name}:latest
+    image: {PLATFORM_CONTAINER_REGISTRY}/{project_org}/{internal_name}:devel
     container_name: {project_name}-test
     hostname: {project_name}
     restart: "no"
+    pull_policy: always
     logging: *default-logging
     environment:
-      DEBUG: 1
-      MODE: dev
+      DEBUG: true
+      MODE: development
       PORT: 80
       TZ: ${TZ:-America/New_York}
       CACHE_URL: valkey://{project_name}-cache-test:6379
@@ -40475,7 +40559,8 @@ networks:
 | `release.yml` | Tag push (`v*`, `*.*.*`) | Production releases |
 | `beta.yml` | Push to `beta` branch | Beta releases |
 | `daily.yml` | Daily at 3am UTC + push to main/master | Daily builds |
-| `docker.yml` | Any push (all branches) + version tags | Docker images |
+| `docker.yml` | Any push (all branches) + version tags + daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
+| `docker-aio.yml` | Any push (all branches) + version tags | All-in-one Docker image (`-aio` tags) — the only image type with its own dedicated workflow file |
 **Branch push auto-cancel policy:** Any workflow triggered by pushes to `main`, `master`, `devel`, `dev`, or `beta` MUST use workflow concurrency to cancel older in-progress runs for the same ref. This applies to branch-based CI (for example `beta.yml`, `daily.yml`, `docker.yml`, and any project-specific branch-push workflow).
 
 **Tag release auto-cancel policy:** Tag-only release workflows like `release.yml` MUST also use workflow concurrency, but only per exact tag ref. A newer run for `refs/tags/v1.2.3` should cancel the older `refs/tags/v1.2.3` run. A run for `v1.2.4` must NOT cancel `v1.2.3`.
@@ -41072,13 +41157,14 @@ jobs:
 |-------|------------|------------|------|----------|
 | **Standard** | `docker/Dockerfile` | (none) | alpine | App only |
 | **All-in-One** | `docker/Dockerfile.aio` | `-aio` | debian | App + PostgreSQL + Valkey + Tor |
+| **Development** | `docker/Dockerfile.dev` | n/a | alpine | App binary + debug tooling, dedicated `:devel` tag |
 
 ### Triggers and Tags
 
 | Trigger | Standard Tags | All-in-One Tags |
 |---------|---------------|-----------------|
-| **Any push** (all branches) | `devel`, `{commit_id}` | `devel-aio`, `{commit_id}-aio` |
-| Push to beta branch | `devel`, `beta`, `{commit_id}` | `devel-aio`, `beta-aio`, `{commit_id}-aio` |
+| **Any push** (all branches) | `{commit_id}` | `{commit_id}-aio` |
+| Push to beta branch | `beta`, `{commit_id}` | `beta-aio`, `{commit_id}-aio` |
 | Version tag (`v*`, `*.*.*`) | `{version}`, `latest`, `YYMM` | `{version}-aio`, `latest-aio`, `YYMM-aio` |
 
 **Notes:**
@@ -41087,6 +41173,8 @@ jobs:
 - Built for `linux/amd64` and `linux/arm64` using `docker buildx`
 - Registry: `ghcr.io`
 - Standard uses `latest`, All-in-One uses `latest-aio`
+- `:devel` (Standard only — no `Dockerfile.dev.aio` variant is defined, so there is no `:devel-aio` tag) is built by the `build-devel` job inside this same `docker.yml` workflow, from `docker/Dockerfile.dev`, on a daily schedule (`0 4 * * *`) and on every non-tag push — see the YAML below
+- All-in-One (`-aio` tags) is built by its own dedicated workflow, `docker-aio.yml` — it is the only image type that gets a separate workflow file, since it is a materially different image (debian base, extra services), not just a different build mode; see "Docker AIO Workflow" below
 
 **File:** `.github/workflows/docker.yml`
 
@@ -41100,6 +41188,8 @@ on:
     tags:
       - 'v*'
       - '*.*.*'
+  schedule:
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -41114,6 +41204,7 @@ env:
 jobs:
   build-standard:
     runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
     permissions:
       contents: read
       packages: write
@@ -41158,7 +41249,6 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel"
             if [[ "${{ github.ref }}" == refs/heads/beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
@@ -41206,6 +41296,113 @@ jobs:
             manifest:org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.licenses=MIT
 
+  build-devel:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/'))
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@06116385d9baf250c9f4dcb4858b16962ea869c3  # v4.1.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5  # v4.1.0
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee  # v4.2.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set build info
+        run: |
+          echo "COMMIT_ID=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          echo "BUILD_DATE=$(date +"%a %b %d, %Y at %H:%M:%S %Z")" >> $GITHUB_ENV
+
+      - name: Build and push (devel)
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7.2.0
+        with:
+          context: .
+          file: docker/Dockerfile.dev
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
+          build-args: |
+            VERSION=devel
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            COMMIT_ID=${{ env.COMMIT_ID }}
+          labels: |
+            org.opencontainers.image.vendor={project_org}
+            org.opencontainers.image.authors={project_org}
+            org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            org.opencontainers.image.version=devel
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            manifest:org.opencontainers.image.vendor={project_org}
+            manifest:org.opencontainers.image.authors={project_org}
+            manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            manifest:org.opencontainers.image.version=devel
+            manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.licenses=MIT
+```
+
+**Image Tag Summary (Standard):**
+
+| Use Case | Image Tag |
+|----------|-----------|
+| Latest stable | `{name}:latest` |
+| Specific version | `{name}:1.2.3` |
+| Development | `{name}:devel` (built by the `build-devel` job above) |
+| Beta | `{name}:beta` |
+| Commit | `{name}:abc1234` |
+
+### Docker AIO Workflow (GitHub Actions)
+
+The All-in-One image is the only image type built by its own dedicated workflow file — it is a materially different image (debian base, bundled PostgreSQL/Valkey/Tor), not just a different build mode, so it does not share `docker.yml`. There is no `Dockerfile.dev.aio`, so this workflow has no devel job and no `:devel-aio` tag.
+
+**File:** `.github/workflows/docker-aio.yml`
+
+```yaml
+name: Docker AIO Build
+
+on:
+  push:
+    # ALL branches
+    branches: ['**']
+    tags:
+      - 'v*'
+      - '*.*.*'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-aio-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' }}
+
+env:
+  PROJECT_NAME: {project_name}
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
   build-aio:
     runs-on: ubuntu-latest
     permissions:
@@ -41254,7 +41451,6 @@ jobs:
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            TAGS="$TAGS,${IMAGE}:devel-aio"
             if [[ "${{ github.ref }}" == refs/heads/beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
@@ -41301,15 +41497,14 @@ jobs:
             manifest:org.opencontainers.image.licenses=MIT
 ```
 
-**Image Tag Summary:**
+**Image Tag Summary (All-in-One):**
 
-| Use Case | Standard Image | All-in-One Image |
-|----------|----------------|------------------|
-| Latest stable | `{name}:latest` | `{name}:latest-aio` |
-| Specific version | `{name}:1.2.3` | `{name}:1.2.3-aio` |
-| Development | `{name}:devel` | `{name}:devel-aio` |
-| Beta | `{name}:beta` | `{name}:beta-aio` |
-| Commit | `{name}:abc1234` | `{name}:abc1234-aio` |
+| Use Case | Image Tag |
+|----------|-----------|
+| Latest stable | `{name}:latest-aio` |
+| Specific version | `{name}:1.2.3-aio` |
+| Beta | `{name}:beta-aio` |
+| Commit | `{name}:abc1234-aio` |
 
 ---
 
@@ -41364,7 +41559,8 @@ For self-hosted runners, change `runs-on: ubuntu-latest` to your runner label.
 | `release.yml` | Tag push (`v*`, `*.*.*`) | Production releases |
 | `beta.yml` | Push to `beta` branch | Beta releases |
 | `daily.yml` | Daily at 3am UTC + push to main/master | Daily builds |
-| `docker.yml` | Any push (all branches) + version tags | Docker images |
+| `docker.yml` | Any push (all branches) + version tags + daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
+| `docker-aio.yml` | Any push (all branches) + version tags | All-in-one Docker image (`-aio` tags) — the only image type with its own dedicated workflow file |
 
 ## Release Workflow — Stable (Gitea/Forgejo Actions)
 
@@ -41872,6 +42068,8 @@ on:
     tags:
       - 'v*'
       - '*.*.*'
+  schedule:
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -41887,6 +42085,7 @@ env:
 jobs:
   build-standard:
     runs-on: ubuntu-latest
+    if: gitea.event_name != 'schedule'
     permissions:
       contents: read
       packages: write
@@ -41943,10 +42142,7 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            # All pushes get devel tag
-            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel"
-
-            # Beta branch also gets beta tag
+            # Beta branch gets beta tag
             if [[ "${{ gitea.ref }}" == refs/heads/beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
@@ -41994,6 +42190,119 @@ jobs:
             manifest:org.opencontainers.image.documentation=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.licenses=MIT
 
+  build-devel:
+    runs-on: ubuntu-latest
+    if: gitea.event_name == 'schedule' || gitea.event_name == 'workflow_dispatch' || (gitea.event_name == 'push' && !startsWith(gitea.ref, 'refs/tags/'))
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@06116385d9baf250c9f4dcb4858b16962ea869c3  # v4.1.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5  # v4.1.0
+
+      - name: Set registry from server URL
+        run: |
+          SERVER_URL="${{ gitea.server_url }}"
+          REGISTRY="${SERVER_URL#https://}"
+          REGISTRY="${REGISTRY#http://}"
+          echo "REGISTRY=${REGISTRY}" >> $GITEA_ENV
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee  # v4.2.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ gitea.actor }}
+          password: ${{ secrets.GITEA_TOKEN }}
+
+      - name: Set build info
+        run: |
+          echo "COMMIT_ID=$(git rev-parse --short HEAD)" >> $GITEA_ENV
+          echo "BUILD_DATE=$(date +"%a %b %d, %Y at %H:%M:%S %Z")" >> $GITEA_ENV
+
+      - name: Build and push (devel)
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7.2.0
+        with:
+          context: .
+          file: docker/Dockerfile.dev
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
+          build-args: |
+            VERSION=devel
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            COMMIT_ID=${{ env.COMMIT_ID }}
+          labels: |
+            org.opencontainers.image.vendor={project_org}
+            org.opencontainers.image.authors={project_org}
+            org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            org.opencontainers.image.version=devel
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
+            org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
+            org.opencontainers.image.documentation=${{ gitea.server_url }}/${{ gitea.repository }}
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            manifest:org.opencontainers.image.vendor={project_org}
+            manifest:org.opencontainers.image.authors={project_org}
+            manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            manifest:org.opencontainers.image.version=devel
+            manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
+            manifest:org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
+            manifest:org.opencontainers.image.documentation=${{ gitea.server_url }}/${{ gitea.repository }}
+            manifest:org.opencontainers.image.licenses=MIT
+```
+
+**Image Tag Summary (Standard):**
+
+| Use Case | Image Tag |
+|----------|-----------|
+| Latest stable | `{name}:latest` |
+| Specific version | `{name}:1.2.3` |
+| Development | `{name}:devel` (built by the `build-devel` job above) |
+| Beta | `{name}:beta` |
+| Commit | `{name}:abc1234` |
+
+### Docker AIO Workflow (Gitea/Forgejo Actions)
+
+Like GitHub Actions, the All-in-One image is the only image type built by its own dedicated workflow file. There is no `Dockerfile.dev.aio`, so this workflow has no devel job and no `:devel-aio` tag.
+
+**File:** `.gitea/workflows/docker-aio.yml`
+
+```yaml
+name: Docker AIO Build
+
+on:
+  push:
+    # ALL branches
+    branches: ['**']
+    tags:
+      - 'v*'
+      - '*.*.*'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-aio-${{ gitea.ref }}
+  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' || gitea.ref == 'refs/heads/devel' || gitea.ref == 'refs/heads/dev' || gitea.ref == 'refs/heads/beta' }}
+
+env:
+  PROJECT_NAME: {project_name}
+  IMAGE_NAME: ${{ gitea.repository }}
+
+jobs:
   build-aio:
     runs-on: ubuntu-latest
     permissions:
@@ -42049,7 +42358,6 @@ jobs:
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            TAGS="$TAGS,${IMAGE}:devel-aio"
             if [[ "${{ gitea.ref }}" == refs/heads/beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
@@ -42095,6 +42403,15 @@ jobs:
             manifest:org.opencontainers.image.documentation=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.licenses=MIT
 ```
+
+**Image Tag Summary (All-in-One):**
+
+| Use Case | Image Tag |
+|----------|-----------|
+| Latest stable | `{name}:latest-aio` |
+| Specific version | `{name}:1.2.3-aio` |
+| Beta | `{name}:beta-aio` |
+| Commit | `{name}:abc1234-aio` |
 
 ## Variable Mapping (GitHub → Gitea → Forgejo)
 
@@ -42537,10 +42854,10 @@ docker:build:
         TAGS="-t $CI_REGISTRY_IMAGE:$VERSION -t $CI_REGISTRY_IMAGE:latest -t $CI_REGISTRY_IMAGE:$YYMM -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
       elif [ "$CI_COMMIT_BRANCH" = "beta" ]; then
         VERSION="beta-$CI_COMMIT_SHORT_SHA"
-        TAGS="-t $CI_REGISTRY_IMAGE:beta -t $CI_REGISTRY_IMAGE:devel -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+        TAGS="-t $CI_REGISTRY_IMAGE:beta -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
       else
-        VERSION="devel-$CI_COMMIT_SHORT_SHA"
-        TAGS="-t $CI_REGISTRY_IMAGE:devel -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+        VERSION="dev-$CI_COMMIT_SHORT_SHA"
+        TAGS="-t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
       fi
       BUILD_DATE="$(date -Iseconds)"
     - |
@@ -42551,6 +42868,7 @@ docker:build:
         --build-arg VERSION="${VERSION}" \
         --build-arg COMMIT_ID="${CI_COMMIT_SHORT_SHA}" \
         --build-arg BUILD_DATE="${BUILD_DATE}" \
+        --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
         --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
         --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
         --label "org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -42582,7 +42900,7 @@ docker:build:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
     - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
     - if: $CI_COMMIT_BRANCH == "beta"
-    # Any other branch builds/pushes :devel (equivalent to docker.yml on all branches)
+    # Any other branch also builds/pushes {commit_id} (no :devel tag — see docker:build-devel)
     - if: $CI_COMMIT_BRANCH
 
 docker:build-aio:
@@ -42606,10 +42924,10 @@ docker:build-aio:
         TAGS="-t ${IMAGE}:${VERSION}-aio -t ${IMAGE}:latest-aio -t ${IMAGE}:${YYMM}-aio -t ${IMAGE}:${CI_COMMIT_SHORT_SHA}-aio"
       elif [ "$CI_COMMIT_BRANCH" = "beta" ]; then
         VERSION="beta-$CI_COMMIT_SHORT_SHA"
-        TAGS="-t ${IMAGE}:beta-aio -t ${IMAGE}:devel-aio -t ${IMAGE}:${CI_COMMIT_SHORT_SHA}-aio"
+        TAGS="-t ${IMAGE}:beta-aio -t ${IMAGE}:${CI_COMMIT_SHORT_SHA}-aio"
       else
-        VERSION="devel-$CI_COMMIT_SHORT_SHA"
-        TAGS="-t ${IMAGE}:devel-aio -t ${IMAGE}:${CI_COMMIT_SHORT_SHA}-aio"
+        VERSION="dev-$CI_COMMIT_SHORT_SHA"
+        TAGS="-t ${IMAGE}:${CI_COMMIT_SHORT_SHA}-aio"
       fi
       BUILD_DATE="$(date -Iseconds)"
     - |
@@ -42620,6 +42938,7 @@ docker:build-aio:
         --build-arg VERSION="${VERSION}" \
         --build-arg COMMIT_ID="${CI_COMMIT_SHORT_SHA}" \
         --build-arg BUILD_DATE="${BUILD_DATE}" \
+        --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
         --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
         --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
         --label "org.opencontainers.image.title=${PROJECT_NAME}-aio" \
@@ -42649,7 +42968,65 @@ docker:build-aio:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
     - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
     - if: $CI_COMMIT_BRANCH == "beta"
-    # Any other branch builds/pushes :devel (equivalent to docker.yml on all branches)
+    # Any other branch also builds/pushes {commit_id}-aio (no :devel-aio tag — Dockerfile.dev.aio does not exist)
+    - if: $CI_COMMIT_BRANCH
+
+# =============================================================================
+# DEVEL IMAGE (dedicated job — never folded into docker:build)
+# =============================================================================
+
+docker:build-devel:
+  stage: docker
+  image: docker:latest
+  services:
+    - docker:dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
+  script:
+    - |
+      BUILD_DATE="$(date -Iseconds)"
+    - |
+      # Build multi-arch devel image with OCI labels and manifest annotations
+      docker buildx build \
+        -f docker/Dockerfile.dev \
+        --platform linux/amd64,linux/arm64 \
+        --build-arg VERSION="devel" \
+        --build-arg COMMIT_ID="${CI_COMMIT_SHORT_SHA}" \
+        --build-arg BUILD_DATE="${BUILD_DATE}" \
+        --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
+        --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
+        --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
+        --label "org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+        --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
+        --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+        --label "org.opencontainers.image.licenses=MIT" \
+        --label "org.opencontainers.image.version=devel" \
+        --label "org.opencontainers.image.created=${BUILD_DATE}" \
+        --label "org.opencontainers.image.revision=${CI_COMMIT_SHORT_SHA}" \
+        --label "org.opencontainers.image.url=${CI_PROJECT_URL}" \
+        --label "org.opencontainers.image.source=${CI_PROJECT_URL}" \
+        --label "org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
+        --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
+        --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+        --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
+        --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+        --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+        --annotation "manifest:org.opencontainers.image.version=devel" \
+        --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
+        --annotation "manifest:org.opencontainers.image.revision=${CI_COMMIT_SHORT_SHA}" \
+        --annotation "manifest:org.opencontainers.image.url=${CI_PROJECT_URL}" \
+        --annotation "manifest:org.opencontainers.image.source=${CI_PROJECT_URL}" \
+        --annotation "manifest:org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        -t $CI_REGISTRY_IMAGE:devel \
+        --push \
+        .
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_BRANCH
 ```
 
@@ -42672,6 +43049,18 @@ Create in GitLab Project → Build → Pipeline schedules:
 |-------|-------|
 | Description | Daily Build |
 | Interval Pattern | `0 3 * * *` (3am UTC daily) |
+| Cron Timezone | UTC |
+| Target Branch | `main` or `master` |
+| Activated | Yes |
+
+## GitLab Scheduled Pipelines (for Devel Builds)
+
+Create a second pipeline schedule so `docker:build-devel` also runs daily, independent of pushes:
+
+| Field | Value |
+|-------|-------|
+| Description | Devel Image Build |
+| Interval Pattern | `0 4 * * *` (4am UTC daily) |
 | Cron Timezone | UTC |
 | Target Branch | `main` or `master` |
 | Activated | Yes |
@@ -42719,6 +43108,7 @@ Jenkins provides equivalent functionality to GitHub Actions, Gitea Actions, and 
 | Main/master | `when { anyOf { branch 'main'; branch 'master' } }` | `daily.yml` |
 | Scheduled | `triggers { cron('0 3 * * *') }` | `daily.yml` schedule |
 | All branches | Default (no `when`) | `docker.yml` |
+| Devel image | `triggers { cron('0 4 * * *') }` + `when { not { buildingTag() } }` | `docker.yml` `build-devel` job |
 
 ## Jenkinsfile
 
@@ -42731,6 +43121,8 @@ pipeline {
     triggers {
         // Daily build at 3am UTC (matches GitHub Actions daily.yml)
         cron('0 3 * * *')
+        // Devel image build at 4am UTC (matches GitHub Actions docker.yml build-devel job)
+        cron('0 4 * * *')
     }
 
     environment {
@@ -43357,13 +43749,10 @@ pipeline {
                         tags += " -t ${REGISTRY}:latest"
                         tags += " -t ${REGISTRY}:${yymm}"
                     } else if (env.BUILD_TYPE == 'beta') {
-                        // Beta branch - beta, devel
+                        // Beta branch - beta
                         tags += " -t ${REGISTRY}:beta"
-                        tags += " -t ${REGISTRY}:devel"
-                    } else {
-                        // All other branches - devel only
-                        tags += " -t ${REGISTRY}:devel"
                     }
+                    // All other branches - {commit_id} only (no :devel tag — see Docker Devel stage)
 
                     // Login to container registry
                     // Works with: ghcr.io, registry.gitlab.com, gitea/forgejo, docker.io
@@ -43380,6 +43769,7 @@ pipeline {
                             --build-arg VERSION="${VERSION}" \
                             --build-arg COMMIT_ID="${COMMIT_ID}" \
                             --build-arg BUILD_DATE="${BUILD_DATE}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
                             --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -43427,13 +43817,10 @@ pipeline {
                         tags += " -t ${REGISTRY}:latest-aio"
                         tags += " -t ${REGISTRY}:${yymm}-aio"
                     } else if (env.BUILD_TYPE == 'beta') {
-                        // Beta branch - beta, devel
+                        // Beta branch - beta-aio
                         tags += " -t ${REGISTRY}:beta-aio"
-                        tags += " -t ${REGISTRY}:devel-aio"
-                    } else {
-                        // All other branches - devel only
-                        tags += " -t ${REGISTRY}:devel-aio"
                     }
+                    // All other branches - {commit_id}-aio only (no :devel-aio tag — Dockerfile.dev.aio does not exist)
 
                     // Login to container registry
                     sh """
@@ -43449,6 +43836,7 @@ pipeline {
                             --build-arg VERSION="${VERSION}" \
                             --build-arg COMMIT_ID="${COMMIT_ID}" \
                             --build-arg BUILD_DATE="${BUILD_DATE}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
                             --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.title=${PROJECT_NAME}-aio" \
@@ -43472,6 +43860,62 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.documentation=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
                             ${tags} \
+                            --push \
+                            .
+                    """
+                }
+            }
+        }
+
+        // Docker Devel - matches docker.yml build-devel job (ALL branches, excl. tags, + daily 4am cron)
+        // Dedicated stage, never folded into Docker/Docker AIO — no :devel-aio (Dockerfile.dev.aio does not exist)
+        stage('Docker Devel') {
+            agent { label 'amd64' }
+            when {
+                not { buildingTag() }
+            }
+            steps {
+                script {
+                    // Login to container registry
+                    sh """
+                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                    """
+
+                    // Build multi-arch devel image with OCI labels and manifest annotations
+                    sh """
+                        docker buildx create --name ${PROJECT_NAME}-builder --use 2>/dev/null || docker buildx use ${PROJECT_NAME}-builder
+                        docker buildx build \
+                            -f docker/Dockerfile.dev \
+                            --platform linux/amd64,linux/arm64 \
+                            --build-arg VERSION="devel" \
+                            --build-arg COMMIT_ID="${COMMIT_ID}" \
+                            --build-arg BUILD_DATE="${BUILD_DATE}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
+                            --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+                            --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
+                            --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.version=devel" \
+                            --label "org.opencontainers.image.created=${BUILD_DATE}" \
+                            --label "org.opencontainers.image.revision=${COMMIT_ID}" \
+                            --label "org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            --label "org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            --label "org.opencontainers.image.documentation=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+                            --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.version=devel" \
+                            --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
+                            --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \
+                            --annotation "manifest:org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.documentation=https://${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}" \
+                            -t ${REGISTRY}:devel \
                             --push \
                             .
                     """
@@ -46079,7 +46523,7 @@ docker run --name "{project_name}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" -
 ## Links
 
 - [Repository]({PLATFORM_REPO_URL})
-- [Live Demo](https://{project_name}.{project_org}.us) (if applicable)
+- [Live Demo]({official_site}) (if applicable)
 - [API Documentation](/server/docs/swagger) (Swagger UI)
 - [GraphQL Playground](/server/docs/graphql)
 
@@ -46693,7 +47137,8 @@ var localeFS embed.FS
     "connected": "Conectado",
     "disconnected": "Desconectado",
     "production": "Producción",
-    "development": "Desarrollo"
+    "development": "Desarrollo",
+    "debug": "Depuración"
   },
 
   "status_values": {
@@ -49820,6 +50265,37 @@ func ValidateTorConfig(config *TorConfig) []ValidationError {
         })
     }
 
+    if config.VirtualPort < 1 || config.VirtualPort > 65535 {
+        errors = append(errors, ValidationError{
+            Field:   "virtual_port",
+            Message: "Must be a valid port (1-65535)",
+        })
+    }
+
+    // Performance validation (bootstrap + streams)
+    if config.BootstrapTimeout < 30 || config.BootstrapTimeout > 600 {
+        errors = append(errors, ValidationError{
+            Field:   "bootstrap_timeout",
+            Message: "Must be between 30 and 600 seconds",
+        })
+    }
+
+    if config.MaxStreamsPerCircuit < 10 || config.MaxStreamsPerCircuit > 500 {
+        errors = append(errors, ValidationError{
+            Field:   "max_streams_per_circuit",
+            Message: "Must be between 10 and 500",
+        })
+    }
+
+    // Bandwidth validation (monthly cap) — number + GB/TB, or the literal "unlimited"
+    monthlyPattern := regexp.MustCompile(`^(\d+\s*(GB|TB)|unlimited)$`)
+    if !monthlyPattern.MatchString(strings.TrimSpace(config.MaxMonthlyBandwidth)) {
+        errors = append(errors, ValidationError{
+            Field:   "max_monthly_bandwidth",
+            Message: "Format: number + GB/TB or 'unlimited' (e.g., '100 GB')",
+        })
+    }
+
     return errors
 }
 ```
@@ -51420,7 +51896,7 @@ func IsRemoteSession() bool {
 
 **See PART 16 "Themes (NON-NEGOTIABLE - PROJECT-WIDE)" for the unified color palette.**
 
-**CLI/TUI/GUI use the same `theme.ThemePalette` from `src/common/theme/colors.go`.**
+**CLI and TUI use the same `TerminalPalette` (ANSI-mapped) from `src/common/theme/colors.go`; native GUI does not consume a literal palette — see "GUI Theming" above.**
 
 ### CLI Theme Configuration
 
@@ -51442,7 +51918,8 @@ import (
     "project/common/theme"
 )
 
-// TUIStyles holds lipgloss styles derived from ThemePalette
+// TUIStyles holds lipgloss styles derived from TerminalPalette (ANSI-safe
+// — see "CLI/TUI Color Mapping"; never the literal hex ThemePalette)
 type TUIStyles struct {
     Base     lipgloss.Style
     Title    lipgloss.Style
@@ -51454,16 +51931,13 @@ type TUIStyles struct {
     Border   lipgloss.Style
 }
 
-func StylesFromThemePalette(p theme.ThemePalette) TUIStyles {
+func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
     return TUIStyles{
         Base: lipgloss.NewStyle().
-            Foreground(lipgloss.Color(p.Foreground)).
-            Background(lipgloss.Color(p.Background)),
+            Foreground(lipgloss.Color(p.Foreground)),
         Title: lipgloss.NewStyle().
             Foreground(lipgloss.Color(p.Primary)).Bold(true),
-        Selected: lipgloss.NewStyle().
-            Foreground(lipgloss.Color(p.Background)).
-            Background(lipgloss.Color(p.Primary)),
+        Selected: lipgloss.NewStyle().Reverse(true),
         Error: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Error)),
         Success: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)),
         Warning: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)),
@@ -51484,10 +51958,12 @@ import (
     "project/common/theme"
 )
 
-// Apply palette colors to CLI text output
+// Apply ANSI-mapped palette colors to CLI text output — never the literal
+// hex ThemePalette (see "CLI/TUI Color Mapping"); o.palette is a
+// TerminalPalette, not a ThemePalette
 func (o *Output) PrintSuccess(msg string) {
     if o.colors {
-        fmt.Printf("\033[38;2;%sm%s\033[0m\n", hexToRGB(o.palette.Success), msg)
+        fmt.Printf("\033[38;5;%sm%s\033[0m\n", o.palette.Success, msg)
     } else {
         fmt.Println(msg)
     }
@@ -51495,7 +51971,7 @@ func (o *Output) PrintSuccess(msg string) {
 
 func (o *Output) PrintError(msg string) {
     if o.colors {
-        fmt.Printf("\033[38;2;%sm%s\033[0m\n", hexToRGB(o.palette.Error), msg)
+        fmt.Printf("\033[38;5;%sm%s\033[0m\n", o.palette.Error, msg)
     } else {
         fmt.Println(msg)
     }
@@ -54080,7 +54556,7 @@ Tags: production, web-tier
 
 # Runtime
 # Force mode (auto-detected by default)
---mode {production|development}
+--mode {production|development|debug}
 # Enable debug logging (implies development features)
 --debug
 # Color output (default: auto, respects NO_COLOR)
@@ -54132,7 +54608,7 @@ Flags:
 --server URL                           - Server URL to connect to
 --token TOKEN                          - Authentication token
 
---mode {production|development}        - Application mode
+--mode {production|development|debug}  - Application mode
 --debug                                - Enable debug mode
 --color {auto|yes|no}                  - Color output (default: auto)
 --lang CODE                            - Language for output (default: auto)
@@ -54385,7 +54861,7 @@ health:
 debug: false
 
 # Mode (auto-detected, can override)
-# production, development (empty = auto-detect)
+# production, development, debug (empty = auto-detect; debug is never auto-detected — explicit opt-in only)
 mode: ""
 ```
 
@@ -55699,9 +56175,9 @@ User receives: "Password reset requested by administrator.
 | Scenario | Error Message |
 |----------|---------------|
 | Blocklisted username | `Username contains blocked word: {word}` |
-| Username too short | `Username must be at least 3 characters` |
-| Username too long | `Username cannot exceed 32 characters` |
-| Invalid characters | `Username can only contain lowercase letters, numbers, underscore, and hyphen` |
+| Username too short | `Username must be at least 2 characters` |
+| Username too long | `Username cannot exceed 39 characters` |
+| Invalid characters | `Username can only contain lowercase letters, numbers, and hyphen` |
 | Invalid email format | `Please enter a valid email address` |
 | Password too weak | `Password must be at least 8 characters` |
 
@@ -56208,6 +56684,10 @@ server:
           auto_generate_cert: true
           sp_cert_path: ""
           sp_key_path: ""
+          # For auto_generate_cert: true — validity of the generated self-signed
+          # cert; the server rotates before expiry and re-publishes metadata.
+          # Ignored when auto_generate_cert: false (operator owns rotation).
+          cert_expiry_days: 3650
           # Single Logout (SLO) — SP-initiated and IdP-initiated
           slo_enabled: true
           idp_slo_url: "https://example.okta.com/app/abc123/slo/saml"
@@ -56295,7 +56775,12 @@ server:
 - **IdP-initiated login:** the IdP POSTs an unsolicited `Response` to the ACS with no stored `InResponseTo`. This is accepted ONLY when the provider is explicitly configured to allow it (`allow_idp_initiated: true`; unsolicited assertions weaken CSRF guarantees), and is rejected by default. Signature, audience, and replay checks are unchanged.
 - If the IdP does not emit a groups attribute, group-based admin mapping is unavailable for that provider and this MUST be documented, exactly as for OIDC/LDAP
 - With a `persistent` NameID format, the NameID becomes the stable `external_id`; with a transient format the SP MUST fall back to a documented stable attribute for `external_id`
-- SP signing/encryption keys MUST be auto-generated (self-signed) on provider creation when `auto_generate_cert: true` (zero-config default), or supplied by the admin via `sp_cert_path`/`sp_key_path`; the private key MUST be stored encrypted and included in backups
+- SP signing/encryption keys MUST be auto-generated (self-signed) on provider creation when `auto_generate_cert: true` (zero-config default), or supplied by the admin via `sp_cert_path`/`sp_key_path`; the private key MUST be stored encrypted and included in backups. See "SAML SP Certificate Management" below for rotation.
+
+### SAML SP Certificate Management
+
+- **Default (zero-config):** on first enable of a provider, the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The server rotates before `cert_expiry_days` expiry and re-publishes metadata.
+- **Admin-supplied:** `auto_generate_cert: false` uses operator PEM `sp_cert_path`/`sp_key_path` (e.g. a cert already trusted by the IdP). Rotation is the operator's responsibility.
 
 ### Starter Group Mapping Presets
 
@@ -56954,13 +57439,18 @@ Appearance Settings (/users/settings/appearance)
 
 **Preferences are created on first access (lazy initialization):**
 ```go
-func GetOrCreatePreferences(userID int) (*UserPreferences, error) {
+func GetOrCreatePreferences(db *sql.DB, userID int) (*UserPreferences, error) {
     prefs := &UserPreferences{}
-    err := db.Where("user_id = ?", userID).First(prefs).Error
-    if err == gorm.ErrRecordNotFound {
-        // Uses DB defaults
+    err := db.QueryRow(`SELECT * FROM user_preferences WHERE user_id = ?`, userID).
+        Scan(&prefs.UserID /* ...remaining fields */)
+    if err == sql.ErrNoRows {
+        // Insert with DB-level defaults and re-read
+        if _, err := db.Exec(`INSERT INTO user_preferences (user_id) VALUES (?)`, userID); err != nil {
+            return nil, err
+        }
         prefs = &UserPreferences{UserID: userID}
-        db.Create(prefs)
+    } else if err != nil {
+        return nil, err
     }
     return prefs, nil
 }
@@ -58122,8 +58612,8 @@ mysql://[username[:password]@]host[:port]/database[?params]
 
 ```yaml
 # All tables go in same database with prefixes:
-# - srv_* tables (config, admin_sessions, rate_limits, audit_log, scheduler_*, backups)
-# - usr_* tables (admins, users, api_keys, password_resets, email_verifications, totp_secrets, passkeys, trusted_devices, user_sessions)
+# - srv_* tables (config, admins, admin_sessions, rate_limits, audit_log, scheduler_*, backups)
+# - usr_* tables (users, api_keys, password_resets, email_verifications, totp_secrets, passkeys, trusted_devices, user_sessions)
 ```
 
 ### Table Prefixes in Shared Database
@@ -59508,13 +59998,18 @@ Organization Email Settings (/orgs/acme-corp/email)
 
 **Preferences are created on first access (lazy initialization):**
 ```go
-func GetOrCreateOrgPreferences(orgID int) (*OrgPreferences, error) {
+func GetOrCreateOrgPreferences(db *sql.DB, orgID int) (*OrgPreferences, error) {
     prefs := &OrgPreferences{}
-    err := db.Where("org_id = ?", orgID).First(prefs).Error
-    if err == gorm.ErrRecordNotFound {
-        // Uses DB defaults
+    err := db.QueryRow(`SELECT * FROM org_preferences WHERE org_id = ?`, orgID).
+        Scan(&prefs.OrgID /* ...remaining fields */)
+    if err == sql.ErrNoRows {
+        // Insert with DB-level defaults and re-read
+        if _, err := db.Exec(`INSERT INTO org_preferences (org_id) VALUES (?)`, orgID); err != nil {
+            return nil, err
+        }
         prefs = &OrgPreferences{OrgID: orgID}
-        db.Create(prefs)
+    } else if err != nil {
+        return nil, err
     }
     return prefs, nil
 }
@@ -59614,7 +60109,7 @@ GET /api/{api_version}/orgs/acme-corp/members/very-private-user
 
 ```sql
 -- Add org_visibility to users table
-ALTER TABLE users ADD COLUMN org_visibility INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS org_visibility INTEGER NOT NULL DEFAULT 1;
 -- 1 = show basic info in orgs, 0 = username only
 
 -- Index for efficient org member queries
@@ -59951,9 +60446,9 @@ server:
 **Environment variable override:**
 
 ```bash
-CUSTOM_DOMAINS_ENABLED=true
-CUSTOM_DOMAINS_MAX_PER_USER=5
-CUSTOM_DOMAINS_MAX_PER_ORG=20
+{PROJECT_NAME}_CUSTOM_DOMAINS_ENABLED=true
+{PROJECT_NAME}_CUSTOM_DOMAINS_MAX_PER_USER=5
+{PROJECT_NAME}_CUSTOM_DOMAINS_MAX_PER_ORG=20
 ```
 
 ## Database Schema
@@ -60023,7 +60518,6 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     updated_at          INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_domains_domain ON custom_domains(domain);
 CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id);
 CREATE INDEX IF NOT EXISTS idx_custom_domains_status ON custom_domains(status);
 CREATE INDEX IF NOT EXISTS idx_custom_domains_ssl_expires ON custom_domains(ssl_expires_at);
@@ -60866,8 +61360,10 @@ project_org:     {project_org}
 internal_name:   {project_name}
 app_name:        {project_name}
 official_site:   {fqdn}
-maintainer_name: {maintainer_name — defaults to {project_org} if unset}
-maintainer_email: {maintainer_email — or empty; used only if set}
+# Defaults to project_org if unset
+maintainer_name: {maintainer_name}
+# Optional — used only if set
+maintainer_email: {maintainer_email}
 
 ## Business logic
 
@@ -61291,9 +61787,10 @@ make docker
 
 **PART 6: Application Modes**
 - [ ] Production mode: Default, optimized, no debug
-- [ ] Development mode: Verbose logging (does NOT enable debug endpoints)
+- [ ] Development mode: Verbose logging, sanitization fully enforced (does NOT enable debug endpoints)
+- [ ] Debug mode: Explicit opt-in only, minimal sanitization, credentials ALWAYS redacted
 - [ ] Mode priority: `--mode` CLI flag > `MODE` env var > default production
-- [ ] Debug priority: `--debug` CLI flag > `DEBUG` env var (truthy) > `MODE=debug` alias > default off
+- [ ] Debug priority: `--debug` CLI flag > `DEBUG` env var (truthy) > `MODE=debug` (debug mode defaults debug on) > default off
 - [ ] `/debug/*` endpoints (pprof, expvar) enabled only by debug flag, never by mode
 
 ### Phase 2: Binary Core (PARTS 7-9)
@@ -61320,7 +61817,7 @@ make docker
 - [ ] `--address {addr}` - Listen address
 - [ ] `--port {port}` - Listen port
 - [ ] `--baseurl {path}` - URL path prefix (default: /)
-- [ ] `--mode {production|development}` - Application mode (aliases: prod, dev, devel; `debug` = development + debug on)
+- [ ] `--mode {production|development|debug}` - Application mode (shortcuts: prod, dev, devel; `debug` defaults the debug flag on)
 - [ ] `--status` - Show running status
 - [ ] `--daemon` - Daemonize (detach)
 - [ ] `--debug` - Enable debug mode
@@ -62180,7 +62677,7 @@ make docker
 - [ ] `{baseurl}` - URL path prefix (auto-detected from reverse proxy)
 - [ ] `{port}` - Port number (stripped if 80/443)
 - [ ] `{address}` - Listen IP address
-- [ ] `{app_mode}` - Application mode (production/development)
+- [ ] `{app_mode}` - Application mode (production/development/debug)
 - [ ] `{onion_address}` - Tor .onion address (if enabled)
 - [ ] `{i2p_address}` - I2P address (if enabled)
 - [ ] `{smtp_address}` - SMTP server address (if configured)
@@ -62676,7 +63173,8 @@ When bootstrapping a new project from this specification:
 1. **Create src/server/server.go** - HTTP server setup
 2. **Create src/server/handler/health.go** - Health check
 3. **Add CLI flags** per PART 8 specification
-4. **Create Makefile** per PART 26
+4. **Add service support** per PART 25
+5. **Create Makefile** per PART 26
 
 **Test:** Server starts and responds to `/server/healthz`
 
