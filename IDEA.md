@@ -326,8 +326,7 @@ live sessions — see below.
   authoritative for these formats
 - Protocol compatibility matches the siblings: SSH2 (RFC 4251-4254), Telnet
   (RFC 854 + ECHO/SGA/TERMINAL-TYPE/NAWS), VNC (RFB 3.8), SHA-256 host-key
-  fingerprints; emoji visual fingerprints once Android defines the format
-  (it has none yet)
+  fingerprints with Android's emoji visual fingerprint format (SPEC.md)
 - All eleven cloud providers expose the same feature surface — list, live
   state, power control, SSH connect; no provider gets a reduced experience;
   no vendor SDKs, REST APIs only

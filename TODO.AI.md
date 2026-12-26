@@ -12,6 +12,7 @@ Order matters: each block needs the ones above it.
 - [ ] Encrypted container, sync package and merge rules in the client
 - [ ] Backup archive v4, restoring v3
 - [ ] QR pairing and the pairing broker
+- [ ] Emoji host key fingerprint
 - [ ] 23 built-in themes and theme JSON
 - [ ] Round-trip tests against files produced by Android
 
