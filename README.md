@@ -9,8 +9,11 @@ of TabSSH Android and TabSSH Desktop, and a self-hosted replacement for
 services like Termius and Termix. One self-contained binary gives you tabbed
 SSH/Telnet terminal sessions, SFTP, tunnels, hypervisor and cloud-provider
 management, VNC, and host monitoring, plus the hosting role only a server
-can play: server-blind end-to-end encrypted sync (`TABSSH_SYNC_V2`) and
+can play: server-blind end-to-end encrypted sync (`TABSSH_SYNC_V3`) and
 device pairing for the native TabSSH apps.
+
+> **Status:** early development. The binary starts and serves an empty
+> router; the features below describe the target, not what works today.
 
 ## Official Site
 
@@ -33,7 +36,11 @@ https://tabssh.github.io
   VMware ESXi/vCenter, OCI, libvirt/QEMU over SSH — VM power/snapshot ops
   with serial, VNC, and SPICE consoles as tabs
 - Cloud host import: DigitalOcean, Hetzner, Linode, Vultr, AWS EC2, Google
-  Compute, Azure, OCI
+  Compute, Azure, OCI, Scaleway, UpCloud, Hostinger
+- Container hosts over SSH: Docker, Incus, Podman, LXC/LXD with compose
+  stacks and image updates
+- Panes, reusable network routes, cluster commands, domain/VPS renewal
+  trackers, pastes
 - Direct VNC hosts and reusable VNC identities
 - Two-tier host monitoring: always-on availability checks plus live-session
   performance metrics with thresholds, alerts, and a multi-host dashboard
@@ -48,7 +55,7 @@ https://tabssh.github.io
   high-contrast and large-text modes, mobile-responsive UI
 - Multi-user accounts with organization and team support
 - Server-blind, end-to-end encrypted sync of connection vaults
-  (`TABSSH_SYNC_V2`) shared with the TabSSH desktop and Android clients,
+  (`TABSSH_SYNC_V3`) shared with the TabSSH desktop and Android clients,
   with token-based app authentication and QR device pairing
 - Organization-shared vaults with role-based access (member / admin / owner)
 - Opt-in encrypted session recording and replay

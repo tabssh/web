@@ -5,14 +5,14 @@
 TabSSH Web is the self-hosted web sibling of TabSSH Android and TabSSH Desktop. It
 brings TabSSH's browser-style tabbed SSH experience to any web browser and, at the
 same time, acts as the hosted companion service the native apps have been hinting
-at: an end-to-end-encrypted sync endpoint for the shared TABSSH_SYNC_V2 format and
+at: an end-to-end-encrypted sync endpoint for the shared TABSSH_SYNC_V3 format and
 a device-pairing broker for the existing QR pairing flow.
 
 TabSSH Web is the FULL TabSSH application in a browser, not a thin sync
 companion. Everything the Android and desktop apps do is here: tabbed
 SSH/Telnet terminal sessions, SFTP, port forwarding and tunnels, hypervisor
-management with serial/VNC consoles, cloud-provider host import, direct VNC
-hosts, background host monitoring with performance dashboards, snippets,
+management with serial/VNC/SPICE consoles, container host management,
+cloud-provider host import, direct VNC hosts, background host monitoring with performance dashboards, snippets,
 macros, workspaces, and the shared theme set — plus the hosting role only a
 server can play: the sync endpoint and pairing broker for the native apps.
 The entity set is the same and byte-compatible, so one encrypted data set
@@ -76,10 +76,12 @@ desktop_sibling:  ../desktop
 - **Import / export**: `~/.ssh/config` import; bulk import from CSV, JSON,
   PuTTY .reg, and Terraform `.tf` files, mapping fields onto connection
   profiles exactly as the siblings do; portable encrypted backup/restore
-  archive (sibling BACKUP_VERSION 3, forward-migrating)
+  archive (sibling archive version 4, restoring version 3); exact formats in
+  SPEC.md "Cross-app formats"
 - **Vault security**: tiered credential access matching the siblings
   (never / session-only / encrypted), vault auto-lock with idle TTL,
-  clipboard auto-clear for sensitive copies, in-memory credential zeroing
+  clipboard auto-clear for sensitive copies, in-memory credential zeroing;
+  stored credentials never expire on a timer
 - **Accessibility**: WCAG 2.1 AA, full keyboard navigation, high-contrast
   and large-text modes, screen-reader labels on all interactive elements;
   mobile-responsive from day one
@@ -90,12 +92,27 @@ desktop_sibling:  ../desktop
   VMware ESXi/vCenter, Oracle Cloud OCI, and libvirt/QEMU over SSH (no
   exposed libvirt TCP daemon); VM power/snapshot operations; serial, VNC,
   and SPICE consoles opening as tabs next to terminal sessions; reusable
-  hypervisor credential accounts; per-profile TLS certificate pinning
-  (TOFU, off by default for self-signed hypervisor certs), matching
-  Android's behavior
+  hypervisor credential accounts; TLS always encrypted, certificate
+  validation optional and off by default, no leaf-certificate pins, matching
+  Android's behavior; Proxmox API tokens and TOTP, Xen Orchestra API tokens,
+  VMware vCenter OIDC, `.vv` files
 - **Cloud host import**: DigitalOcean, Hetzner, Linode, Vultr, AWS EC2,
-  Google Compute, Azure, OCI — enumerate instances, create connection
+  Google Compute, Azure, OCI, Scaleway, UpCloud, Hostinger (beta API) —
+  enumerate instances, create connection
   profiles, start/stop/restart, one-click SSH connect
+- **Container hosts**: Docker, Incus, Podman and LXC/LXD over SSH only, at
+  full parity (engine REST API over a forwarded socket, falling back to the
+  CLI): containers, images, volumes, networks, compose stacks where the
+  engine has them, run configs, registry update checks with opt-in
+  unattended update and rollback
+- **Panes and routes**: up to 6 sessions tiled in one tab with Sync Input and
+  saved pane groups; reusable SOCKS, HTTP and SSH jump routes; Telnet hosts
+- **Renewal trackers**: Domain and VPS trackers with CSV/Markdown
+  import/export, reminders and links to connections
+- **Cluster commands**: one command across many hosts with per-host terminal
+  output; a password prompt ends that host with an explanation
+- **Pastes and recordings**: paste upload to the same services as Android
+  with a "My pastes" list; asciinema v2 casts and transcripts with a browser
 - **VNC hosts**: direct VNC connections (no SSH) as tabs, with reusable VNC
   identities, matching the siblings' RFB client behavior
 - **Host monitoring**: two-tier like the siblings — always-on availability
@@ -109,7 +126,7 @@ desktop_sibling:  ../desktop
 - **Themes**: the shared built-in terminal theme set, byte-compatible with the
   sibling theme format; dark/light/auto; custom theme import/export with
   contrast validation
-- **E2E-encrypted sync service**: store, list, and serve TABSSH_SYNC_V2 blobs per
+- **E2E-encrypted sync service**: store, list, and serve TABSSH_SYNC_V3 blobs per
   account; blobs are opaque ciphertext produced with the user's sync passphrase;
   the server never possesses a decryption key; per-entity versioning, tombstones,
   and conflict semantics are honored by clients, not re-implemented server-side
@@ -156,7 +173,7 @@ desktop_sibling:  ../desktop
 
 ### Data model & sensitivity
 
-Entities mirror the sibling apps' shared sync entity set (Android Room v27 /
+Entities mirror the sibling apps' shared sync entity set (Android Room v34 /
 desktop SQLite) so sync remains lossless; web-only entities are additive.
 
 - **User account**: email/username, password hash, role, app-lock settings —
@@ -169,8 +186,8 @@ desktop SQLite) so sync remains lossless; web-only entities are additive.
   - StoredKey: key metadata (type, fingerprint, comment); private key material
     ciphertext
   - HostKey: hostname:port, key type, public key, fingerprint, trust level
-  - TrustedCertificate: pinned TLS certs for hypervisor/cloud/VNC endpoints
-    (fingerprint, trust level), TOFU like host keys
+  - TrustedCertificate: trusted TLS certificate records (fingerprint, trust
+    level), carried for sync
   - HypervisorAccount / HypervisorProfile: provider, endpoint, region,
     credential references
   - CloudAccount: provider, enabled flag, last refresh metadata; API token
@@ -182,11 +199,14 @@ desktop SQLite) so sync remains lossless; web-only entities are additive.
   - Tunnel definitions: type (local/remote/dynamic), bind and target specs
   - Session recordings: encrypted transcripts, opt-in only
   - Theme, ConnectionGroup, Workspace, Snippet, Macro
+  - TelnetHost, NetworkRoute, PortForward, PaneGroup, Domain, VpsHost
+  - ContainerHost, RegistryCredential, ComposeStack, SingleContainerConfig,
+    ContainerAutoUpdatePolicy
 - **Organization**: name, owner, members with org roles — metadata sensitivity
 - **Org shared vault**: same entity types as the personal vault, org-scoped;
   encrypted with an org vault key shared among members client-side, server
   holds ciphertext only
-- **Sync blob**: opaque TABSSH_SYNC_V2 ciphertext + owner + timestamps — high
+- **Sync blob**: opaque TABSSH_SYNC_V3 ciphertext + owner + timestamps — high
   sensitivity but server-unreadable by design
 - **Pairing envelope**: opaque encrypted payload + code + expiry — ephemeral,
   deleted on claim or TTL expiry, never persisted past its 60-second lifetime
@@ -208,8 +228,8 @@ desktop SQLite) so sync remains lossless; web-only entities are additive.
   connection pending explicit user re-approval
 - **Hypervisor and cloud-provider APIs** (Proxmox, XCP-ng, Xen Orchestra,
   VMware, OCI, libvirt; DigitalOcean, Hetzner, Linode, Vultr, AWS, GCP,
-  Azure): reached outbound over TLS with per-endpoint TOFU/pinned
-  certificates; their responses are untrusted input (strict parsing, no
+  Azure): reached outbound over TLS (hypervisor certificate validation
+  optional, off by default); their responses are untrusted input (strict parsing, no
   execution); credentials are supplied from the client-decrypted vault at
   call time and held in memory only; failure mode: provider unreachable →
   the affected panel degrades, terminal/SFTP/sync remain fully functional
@@ -299,15 +319,16 @@ live sessions — see below.
   surface (minus device-local features like Mosh, X11, Tasker, on-screen
   keyboards), and desktop converges on the same surface as it is built —
   divergence from Android behavior is a bug unless documented here
-- Sync wire format is byte-compatible with TABSSH_SYNC_V2 as shipped by the
-  desktop and Android apps; the web project never forks the format
-- Themes, backup archives (BACKUP_VERSION 3), and QR pairing payloads remain
+- Sync wire format is byte-compatible with TABSSH_SYNC_V3 as shipped by the
+  Android app; the web project never forks the format
+- Themes, backup archives (version 4), and QR pairing payloads remain
   interchangeable with the siblings — Android's implementations are
   authoritative for these formats
 - Protocol compatibility matches the siblings: SSH2 (RFC 4251-4254), Telnet
   (RFC 854 + ECHO/SGA/TERMINAL-TYPE/NAWS), VNC (RFB 3.8), SHA-256 host-key
-  fingerprints with Android's emoji visual fingerprint format
-- All eight cloud providers expose the same feature surface — list, live
+  fingerprints; emoji visual fingerprints once Android defines the format
+  (it has none yet)
+- All eleven cloud providers expose the same feature surface — list, live
   state, power control, SSH connect; no provider gets a reduced experience;
   no vendor SDKs, REST APIs only
 - No secret (password, private key, token) is ever stored in plaintext — at
