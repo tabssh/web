@@ -292,3 +292,8 @@ read and ignored.
   service names use `tabssh`, never `web`
 - The repository is `tabssh/web`; `project_name: tabssh` per IDEA.md
   `## Project variables`
+
+## App reset
+
+app_reset: true
+set_by: specification
